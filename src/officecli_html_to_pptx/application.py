@@ -1,4 +1,4 @@
-"""Task-oriented V0.6.2 application operations.
+"""Task-oriented V0.6.3 application operations.
 
 The module is deliberately an orchestration layer, not a second renderer.  It
 owns the public command semantics, the Artifact Pair transaction, and the
@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable
 from uuid import uuid4
 
+from ._internal.charts import CATEGORY_CHART_TYPES
 from .contract import (
     CONTRACT_VERSION,
     OFFICECLI_COMPATIBILITY_BASELINE,
@@ -250,6 +251,34 @@ def get_capabilities() -> CommandResult:
             "bind": "loopback-only",
             "session_token": "unguessable",
             "remote_network": False,
+            "canvas_move": {
+                "object_kinds": ["text", "shape", "picture"],
+                "scope": "direct slide children with verifiable absolute pixel geometry",
+                "input": ["drag", "arrow_key_nudge"],
+                "save_explicit": True,
+            },
+            "canvas_resize_rotate": {
+                "object_kinds": ["text", "shape", "picture"],
+                "resize_handles": ["nw", "n", "ne", "e", "se", "s", "sw", "w"],
+                "resize_input": ["drag", "arrow_key_nudge"],
+                "rotate_input": ["drag", "arrow_key_nudge"],
+                "resize_requires": "positive fixed pixel dimensions and a verified source box",
+                "rotate_requires": "no transform or a single centered rotate(deg)",
+                "save_explicit": True,
+            },
+            "canvas_content": {
+                "direct_text": "one verified text element with inline formatting",
+                "selection_formatting": ["bold", "italic"],
+                "replace_picture": "validated data-image import",
+                "duplicate_delete": "a complete, independently positioned text, shape, or picture with verified references",
+                "text_input": {"enter": "apply", "shift_enter": "newline", "escape_or_blur": "cancel"},
+            },
+            "history": {
+                "actions": ["undo", "redo"],
+                "scope": "accepted changes to this session's Author HTML draft",
+                "compare_and_swap": ["draft_revision", "draft_sha256"],
+                "save_explicit": True,
+            },
             "inspector": {
                 "object_kinds": ["text", "shape", "picture", "table-cell", "chart", "localized-fallback"],
                 "computed_with_source_origin": True,
@@ -274,7 +303,11 @@ def get_capabilities() -> CommandResult:
                 },
                 "chart": {
                     "families": ["column", "bar", "line", "pie", "doughnut"],
-                    "properties": ["title", "category", "series_name", "series_value", "series_color", "legend", "labels"],
+                    "properties": [
+                        "title", "category", "series_name", "series_value", "series_color",
+                        "legend", "labels", "category_axis_title", "value_axis_title",
+                    ],
+                    "axis_title_families": list(CATEGORY_CHART_TYPES),
                     "category_chart_series_counts": [1, 2, 3],
                     "part_to_whole_series_counts": [1],
                     "preview": "semantic_projection_from_the_unique_inert_chart_spec",
@@ -1424,7 +1457,7 @@ def finalize_build(evidence_bundle: str | Path) -> CommandResult:
         if result_payload.get("product") != {"name": PRODUCT_NAME, "version": PRODUCT_VERSION}:
             raise ValueError("result.json product identity does not match this product")
         if result_payload.get("status") != "VISUAL_REVIEW_REQUIRED":
-            raise ValueError("result.json is not a pending Product 0.6.2 build")
+            raise ValueError("result.json is not a pending Product 0.6.3 build")
         build_id = result_payload.get("build_id")
         if not isinstance(build_id, str) or not build_id:
             raise ValueError("result.json must contain a build_id")

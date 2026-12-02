@@ -25,6 +25,9 @@ from .contract import (
 )
 
 
+_RICH_INLINE_TAGS = frozenset((*SUPPORTED_INLINE_ELEMENTS, "br"))
+
+
 _VOID_TAGS = {
     "area",
     "base",
@@ -175,6 +178,7 @@ class _StartEvent:
     has_element_child: bool = False
     has_text: bool = False
     has_comment: bool = False
+    inline_text_only: bool = True
     end_start: int | None = None
     end_end: int | None = None
 
@@ -342,6 +346,18 @@ class _SourceParser(HTMLParser):
             self.events[self.stack[-1][3]].has_comment = True
 
     def finish(self) -> None:
+        # Whole-paragraph edits may split formatting spans. Keep identified objects
+        # and anything with behavior, resources or separate layout out of that path.
+        for event in reversed(self.events):
+            if event.has_comment:
+                event.inline_text_only = False
+            if event.parent_index is not None and (
+                event.tag not in _RICH_INLINE_TAGS
+                or (event.tag != "br" and event.end_start is None)
+                or not event.inline_text_only
+                or event.attrs.keys() - {"class", "style", "lang", "dir", "title"}
+            ):
+                self.events[event.parent_index].inline_text_only = False
         if self.stack:
             self.repaired = True
 
@@ -364,7 +380,9 @@ def _kind_for(event: _StartEvent) -> str | None:
         return "picture"
     if event.tag == "table":
         return "table"
-    if event.tag in _TEXT_TAGS or (event.tag == "div" and event.has_text and not event.has_element_child):
+    if event.tag in _TEXT_TAGS or (event.tag == "div" and event.inline_text_only
+                                   and (event.has_text or event.has_element_child)
+                                   and "slide" not in (attrs.get("class") or "").split()):
         return "text"
     return None
 
@@ -700,15 +718,572 @@ def _sanitize_start_tag(
     return raw
 
 
-def _insert_marker(raw: str, marker: str) -> str:
+def _insert_marker(raw: str, marker: str, *, rich_owner: bool = False) -> str:
     closing = "/>" if raw.rstrip().endswith("/>") else ">"
     index = raw.rfind(closing)
     if index < 0:
         return raw
-    return f'{raw[:index]} data-workbench-marker="{marker}"{raw[index:]}'
+    owner = " data-workbench-rich-owner" if rich_owner else ""
+    return f'{raw[:index]} data-workbench-marker="{marker}"{owner}{raw[index:]}'
 
 
-def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -> str:
+_CANVAS_INPUT = r"""
+  const selectionStyle = document.createElement("style");
+  selectionStyle.nonce = document.currentScript.nonce;
+  selectionStyle.textContent = `
+    /* The canvas polygon marks focus and includes overflowing text. Keep slide-authored outlines. */
+    @layer { :where([data-workbench-marker]:focus) { outline-style:none; } }
+    #workbench-selection-overlay { position:fixed!important; inset:0!important; width:100vw!important; height:100vh!important;
+      overflow:visible!important; pointer-events:none!important; z-index:2147483646!important; }
+    #workbench-selection-overlay polygon, #workbench-selection-overlay line { fill:none; stroke:#5046ec; stroke-width:1.5;
+      vector-effect:non-scaling-stroke; }
+    #workbench-handle-layer { position:fixed!important; inset:0!important; pointer-events:none!important; z-index:2147483647!important; }
+    #workbench-handle-layer button.workbench-handle { position:fixed!important; width:14px!important; height:14px!important;
+      min-width:14px!important; min-height:14px!important; padding:0!important; margin:0!important; border:2px solid transparent!important;
+      border-radius:1px!important; background:transparent!important; box-shadow:none!important;
+      pointer-events:auto!important; touch-action:none!important; }
+    #workbench-handle-layer button.workbench-handle::after { content:""; position:absolute; inset:0; box-sizing:border-box;
+      border:2px solid #5046ec; background:#fff; border-radius:inherit; pointer-events:none; }
+    #workbench-handle-layer button[data-workbench-handle="rotate"] { width:16px!important; height:16px!important;
+      min-width:16px!important; min-height:16px!important; border-radius:50%!important; cursor:crosshair!important; }
+    #workbench-handle-layer button:focus-visible { outline:3px solid #d97706!important; outline-offset:3px!important; }
+    [data-workbench-text-editing="true"]:focus { cursor:text!important; }
+    @keyframes workbench-caret-blink { 0%,49% { caret-color:currentColor; } 50%,100% { caret-color:transparent; } }
+    @supports (caret-animation: manual) {
+      [data-workbench-text-editing="true"] { caret-animation:manual!important; caret-color:currentColor; }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-workbench-text-editing="true"] { animation:workbench-caret-blink 750ms steps(1,end) infinite; }
+      }
+    }
+  `;
+  document.head.prepend(selectionStyle);
+  const overlay = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  overlay.id = "workbench-selection-overlay";
+  overlay.setAttribute("aria-hidden", "true");
+  const selectionPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+  const rotationStem = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  overlay.append(selectionPolygon, rotationStem);
+  document.documentElement.appendChild(overlay);
+  const handleLayer = document.createElement("div");
+  handleLayer.id = "workbench-handle-layer";
+  handleLayer.setAttribute("role", "group");
+  handleLayer.setAttribute("aria-label", "选中对象的尺寸与旋转控制柄");
+  const resizeNames = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+  const resizeLabels = {nw:"左上",n:"上",ne:"右上",e:"右",se:"右下",s:"下",sw:"左下",w:"左"};
+  const resizeCursors = {nw:"nwse-resize",n:"ns-resize",ne:"nesw-resize",e:"ew-resize",
+    se:"nwse-resize",s:"ns-resize",sw:"nesw-resize",w:"ew-resize"};
+  const handles = new Map();
+  for (const name of [...resizeNames, "rotate"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.hidden = true;
+    button.className = "workbench-handle";
+    button.dataset.workbenchHandle = name;
+    button.setAttribute("aria-label", name === "rotate" ? "旋转选中对象" : `从${resizeLabels[name]}调整对象大小`);
+    button.title = button.getAttribute("aria-label");
+    button.style.cursor = name === "rotate" ? "crosshair" : resizeCursors[name];
+    handleLayer.appendChild(button);
+    handles.set(name, button);
+  }
+  document.documentElement.appendChild(handleLayer);
+  let target = null, pick = 0, movable = false, resizable = false, rotatable = false;
+  let textEditable = false, pictureEditable = false, textEditing = false, textComposing = false;
+  let textEditInput = null, textEditSaved = null, textEditRuns = null, textEditInitialMarkup = null;
+  let pendingTextEdit = null, pendingPictureReplace = false;
+  let rotationAngle = 0, verified = false, drag = null, pendingNudge = null, restoreFocusHandle = null;
+  const mark = node => node?.closest?.("[data-workbench-marker]");
+  const marker = () => target?.getAttribute("data-workbench-marker");
+  const previewScale = () => {
+    const transform = getComputedStyle(document.body).transform;
+    const scale = transform === "none" ? 1 : new DOMMatrix(transform).a;
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+  };
+  const rotatePoint = (point, center, radians) => {
+    const x = point.x-center.x, y = point.y-center.y;
+    const cosine = Math.cos(radians), sine = Math.sin(radians);
+    return {x:center.x+x*cosine-y*sine,y:center.y+x*sine+y*cosine};
+  };
+  const selectionPoints = () => {
+    const quad = target?.getBoxQuads?.()[0];
+    if (quad) return [quad.p1, quad.p2, quad.p3, quad.p4].map(point => ({x: point.x, y: point.y}));
+    const box = target?.getBoundingClientRect();
+    if (!box) return [];
+    const width = target.offsetWidth*previewScale(), height = target.offsetHeight*previewScale();
+    const center = {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};
+    const radians = rotationAngle*Math.PI/180;
+    const ux = {x:Math.cos(radians),y:Math.sin(radians)};
+    const uy = {x:-Math.sin(radians),y:Math.cos(radians)};
+    return [
+      {x:center.x-(ux.x*width+uy.x*height)/2,y:center.y-(ux.y*width+uy.y*height)/2},
+      {x:center.x+(ux.x*width-uy.x*height)/2,y:center.y+(ux.y*width-uy.y*height)/2},
+      {x:center.x+(ux.x*width+uy.x*height)/2,y:center.y+(ux.y*width+uy.y*height)/2},
+      {x:center.x+(-ux.x*width+uy.x*height)/2,y:center.y+(-ux.y*width+uy.y*height)/2},
+    ];
+  };
+  const expandTextOutline = points => {
+    if (!textEditable || !target || points.length !== 4) return points;
+    const style = getComputedStyle(target);
+    const extraWidth = style.overflowX === "visible" ? Math.max(0, target.scrollWidth - target.clientWidth) : 0;
+    const extraHeight = style.overflowY === "visible" ? Math.max(0, target.scrollHeight - target.clientHeight) : 0;
+    if (!extraWidth && !extraHeight) return points;
+    // Overflow is measured in slide pixels before scaling and rotation.
+    const [nw, ne, se, sw] = points;
+    const xFactor = extraWidth / (target.offsetWidth || 1);
+    const yFactor = extraHeight / (target.offsetHeight || 1);
+    const x = {x:(ne.x - nw.x) * xFactor, y:(ne.y - nw.y) * xFactor};
+    const y = {x:(sw.x - nw.x) * yFactor, y:(sw.y - nw.y) * yFactor};
+    return [nw, {x:ne.x+x.x, y:ne.y+x.y}, {x:se.x+x.x+y.x, y:se.y+x.y+y.y}, {x:sw.x+y.x, y:sw.y+y.y}];
+  };
+  const midpoint = (a, b) => ({x:(a.x+b.x)/2, y:(a.y+b.y)/2});
+  const positionHandle = (button, point) => {
+    button.style.left = `${point.x}px`;
+    button.style.top = `${point.y}px`;
+    button.style.transform = "translate(-50%, -50%)";
+  };
+  const formatState = () => {
+    send("text-format-state", {editing:!!textEditInput, marker:marker(), pick,
+      bold:!!textEditInput && document.queryCommandState("bold"),
+      italic:!!textEditInput && document.queryCommandState("italic")});
+  };
+  const formatSelection = command => {
+    const selection = window.getSelection();
+    if (!textEditInput || textComposing || !["bold","italic"].includes(command) || !selection.rangeCount ||
+        !textEditInput.contains(selection.anchorNode) || !textEditInput.contains(selection.focusNode)) return;
+    // Native editing commands keep the selection, typing style and browser undo stack.
+    document.execCommand(command, false);
+    formatState();
+    draw();
+  };
+  const richChildren = parent => {
+    const content = [];
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) { content.push(child.data); continue; }
+      const tag = child.localName;
+      if (tag === "div" || tag === "p") {
+        if (content.length) content.push({tag:"br"});
+        content.push(...richChildren(child));
+        continue;
+      }
+      const ref = child.getAttribute("data-workbench-run");
+      const original = ref === null ? null : textEditRuns[Number(ref)];
+      if (!original && !["b","strong","i","em","br","span"].includes(tag))
+        throw new Error("此格式无法直接应用。可以撤销本次输入，或粘贴纯文本。");
+      const item = original ? {ref:Number(ref)} : {tag:({strong:"b",em:"i"})[tag] || tag};
+      if (tag !== "br") {
+        item.children = richChildren(child);
+        // Chromium can split styled spans or neutralize a <strong>/<em> when toggling off.
+        // Keep author attributes on the server and send only the two changed font properties.
+        for (const [property, key, semantic] of [["fontWeight","weight",["b","strong"]],["fontStyle","slant",["i","em"]]]) {
+          if (child.style[property] !== (original?.style[property] || "") ||
+              (original && semantic.includes(original.localName) !== semantic.includes(tag))) {
+            item[key] = getComputedStyle(child)[property];
+          }
+        }
+      }
+      content.push(item);
+    }
+    return content;
+  };
+  const endTextEdit = commit => {
+    if (!textEditInput) return;
+    const input = textEditInput;
+    let patch;
+    if (commit && input.innerHTML !== textEditInitialMarkup) {
+      if (!textEditSaved.childElementCount && !input.querySelector(":not(br,div,p)")) {
+        const value = input.childElementCount ? input.innerText.replace(/\r\n?/g,"\n") : input.textContent;
+        if (value !== textEditSaved.textContent) patch = {value};
+      } else {
+        try { patch = {content:richChildren(input)}; }
+        catch (error) { send("gesture-invalid", {message:error.message}); return; }
+      }
+    }
+    textEditing = textComposing = false;
+    textEditInput = null;
+    input.replaceChildren(...textEditSaved.childNodes);
+    for (const name of ["contenteditable","role","aria-label","aria-multiline","data-workbench-text-editing","style"]) {
+      if (textEditSaved.hasAttribute(name)) input.setAttribute(name,textEditSaved.getAttribute(name));
+      else input.removeAttribute(name);
+    }
+    textEditSaved = textEditRuns = textEditInitialMarkup = null;
+    formatState();
+    draw();
+    if (patch) send("direct-text", {marker:marker(), pick, ...patch});
+  };
+  const beginTextEdit = point => {
+    if (!target || !verified || !textEditable || textEditing) return false;
+    const input = target;
+    textEditSaved = input.cloneNode(true);
+    textEditRuns = [...textEditSaved.querySelectorAll("*")];
+    const style = getComputedStyle(input);
+    const textLayoutProperties = ["white-space","white-space-collapse","overflow-wrap","word-break","line-break","-webkit-line-break"]
+      .map(name=>[name,style.getPropertyValue(name)]).filter(([,value])=>value);
+    input.querySelectorAll("*").forEach((child,index) => {
+      child.dataset.workbenchRun = index;
+      child.removeAttribute("tabindex");
+    });
+    input.setAttribute("contenteditable","true");
+    input.setAttribute("role","textbox");
+    input.setAttribute("aria-label","编辑幻灯片文本");
+    input.setAttribute("aria-multiline","true");
+    input.setAttribute("data-workbench-text-editing","true");
+    for (const [name,value] of textLayoutProperties) input.style.setProperty(name,value,"important");
+    textEditInput = input;
+    textEditing = true;
+    textComposing = false;
+    textEditInitialMarkup = input.innerHTML;
+    input.focus({preventScroll:true});
+    let range = point && document.caretRangeFromPoint?.(point.x, point.y);
+    if (!range || !input.contains(range.startContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(input);
+      range.collapse(false);
+    }
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    draw();
+    formatState();
+    return true;
+  };
+  const draw = (dx = 0, dy = 0, customPoints = null) => {
+    const points = customPoints || selectionPoints();
+    overlay.style.display = points.length ? "block" : "none";
+    handleLayer.style.display = points.length ? "block" : "none";
+    if (!points.length) return;
+    const shown = points.map(point => ({x:point.x+dx,y:point.y+dy}));
+    const outline = expandTextOutline(shown);
+    overlay.setAttribute("viewBox", `0 0 ${window.innerWidth} ${window.innerHeight}`);
+    selectionPolygon.setAttribute("points", outline.map(point => `${point.x},${point.y}`).join(" "));
+    selectionPolygon.style.stroke = drag?.valid === false ? "#dc2626" : "#5046ec";
+    const positions = [outline[0], midpoint(outline[0],outline[1]), outline[1], midpoint(outline[1],outline[2]),
+      outline[2], midpoint(outline[2],outline[3]), outline[3], midpoint(outline[3],outline[0])];
+    resizeNames.forEach((name, index) => {
+      const button = handles.get(name);
+      button.hidden = !resizable || textEditing;
+      if (resizable && !textEditing) positionHandle(button, positions[index]);
+    });
+    const top = midpoint(outline[0], outline[1]);
+    const down = {x:outline[3].x-outline[0].x, y:outline[3].y-outline[0].y};
+    const length = Math.hypot(down.x, down.y) || 1;
+    const outside = (edge, distance) => ({
+      x: Math.max(10, Math.min(window.innerWidth-10, edge.x + distance*down.x/length)),
+      y: Math.max(10, Math.min(window.innerHeight-10, edge.y + distance*down.y/length)),
+    });
+    let edge = top, rotate = outside(edge, -32);
+    // Keep the shorter top stem when both handles still fit separately.
+    if (((top.x-rotate.x)*down.x + (top.y-rotate.y)*down.y)/length < 18) {
+      edge = midpoint(outline[3], outline[2]);
+      rotate = outside(edge, 32);
+    }
+    const rotateButton = handles.get("rotate");
+    rotateButton.hidden = !rotatable || textEditing;
+    if (rotatable && !textEditing) {
+      positionHandle(rotateButton, rotate);
+      rotationStem.setAttribute("x1", edge.x);
+      rotationStem.setAttribute("y1", edge.y);
+      rotationStem.setAttribute("x2", rotate.x);
+      rotationStem.setAttribute("y2", rotate.y);
+      rotationStem.style.display = "block";
+    } else rotationStem.style.display = "none";
+  };
+  const cancel = () => {
+    if (textEditing) endTextEdit(false);
+    drag = null;
+    pendingNudge = null;
+    draw();
+  };
+  const beginGesture = (action, handle, event, captureTarget) => {
+    const points = selectionPoints();
+    if (points.length !== 4) return;
+    const style = getComputedStyle(target);
+    const width = parseFloat(style.width);
+    const height = parseFloat(style.height);
+    const xLength = Math.hypot(points[1].x-points[0].x, points[1].y-points[0].y);
+    const yLength = Math.hypot(points[3].x-points[0].x, points[3].y-points[0].y);
+    const center = {x:(points[0].x+points[2].x)/2,y:(points[0].y+points[2].y)/2};
+    drag = {action, handle, pointer:event.pointerId, x:event.clientX, y:event.clientY, dx:0, dy:0, ended:false,
+      points, width, height, xLength, yLength, scale:previewScale(),
+      ux:{x:(points[1].x-points[0].x)/(xLength||1),y:(points[1].y-points[0].y)/(xLength||1)},
+      uy:{x:(points[3].x-points[0].x)/(yLength||1),y:(points[3].y-points[0].y)/(yLength||1)},
+      baseAngle:rotationAngle, angle:rotationAngle, center,
+      pointerAngle:Math.atan2(event.clientY-center.y,event.clientX-center.x), previewPoints:points, valid:true};
+    captureTarget.setPointerCapture(event.pointerId);
+  };
+  const updateGesture = () => {
+    if (!drag) return;
+    if (drag.action === "move") { draw(drag.dx,drag.dy,drag.points); return; }
+    if (drag.action === "resize") {
+      const localX = (drag.dx*drag.ux.x+drag.dy*drag.ux.y)/drag.scale;
+      const localY = (drag.dx*drag.uy.x+drag.dy*drag.uy.y)/drag.scale;
+      const horizontal = drag.handle.includes("w") ? -1 : drag.handle.includes("e") ? 1 : 0;
+      const vertical = drag.handle.includes("n") ? -1 : drag.handle.includes("s") ? 1 : 0;
+      const width = drag.width + horizontal*localX;
+      const height = drag.height + vertical*localY;
+      drag.valid = width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height);
+      const left = horizontal === -1 ? localX*drag.scale : 0;
+      const top = vertical === -1 ? localY*drag.scale : 0;
+      const shownWidth = Math.max(1, drag.xLength + horizontal*localX*drag.scale);
+      const shownHeight = Math.max(1, drag.yLength + vertical*localY*drag.scale);
+      const p1 = {x:drag.points[0].x+left*drag.ux.x+top*drag.uy.x,
+        y:drag.points[0].y+left*drag.ux.y+top*drag.uy.y};
+      drag.previewPoints = [
+        p1,
+        {x:p1.x+drag.ux.x*shownWidth,y:p1.y+drag.ux.y*shownWidth},
+        {x:p1.x+drag.ux.x*shownWidth+drag.uy.x*shownHeight,y:p1.y+drag.ux.y*shownWidth+drag.uy.y*shownHeight},
+        {x:p1.x+drag.uy.x*shownHeight,y:p1.y+drag.uy.y*shownHeight},
+      ];
+      draw(0,0,drag.previewPoints);
+      return;
+    }
+    const center = drag.center;
+    const pointerAngle = Math.atan2(drag.y+drag.dy-center.y,drag.x+drag.dx-center.x);
+    const rawDelta = pointerAngle-drag.pointerAngle;
+    const delta = Math.atan2(Math.sin(rawDelta),Math.cos(rawDelta))*180/Math.PI;
+    drag.angle = ((drag.baseAngle+delta)%360+360)%360;
+    drag.previewPoints = drag.points.map(point=>rotatePoint(point,center,delta*Math.PI/180));
+    draw(0,0,drag.previewPoints);
+  };
+  const finish = () => {
+    if (!drag?.ended || !verified) return;
+    const current = drag;
+    const message = current.action === "move"
+      ? {type:"move",marker:marker(),pick,dx:current.dx/current.scale,dy:current.dy/current.scale}
+      : current.action === "resize"
+        ? {type:"resize",marker:marker(),pick,handle:current.handle,dx:current.dx/current.scale,dy:current.dy/current.scale}
+        : {type:"rotate",marker:marker(),pick,angle:current.angle};
+    const localX = (current.dx*current.ux.x+current.dy*current.ux.y)/current.scale;
+    const localY = (current.dx*current.uy.x+current.dy*current.uy.y)/current.scale;
+    const horizontal = current.handle?.includes("w") ? -1 : current.handle?.includes("e") ? 1 : 0;
+    const vertical = current.handle?.includes("n") ? -1 : current.handle?.includes("s") ? 1 : 0;
+    const resizeChanged = Math.abs(horizontal*localX)>=0.0005 || Math.abs(vertical*localY)>=0.0005;
+    const rotateDelta = Math.atan2(Math.sin((current.angle-current.baseAngle)*Math.PI/180),
+      Math.cos((current.angle-current.baseAngle)*Math.PI/180));
+    const shouldApply = current.action === "move" ? movable && Math.hypot(current.dx,current.dy)>=3
+      : current.action === "resize" ? resizable && current.valid && resizeChanged && Math.hypot(current.dx,current.dy)>=3
+        : rotatable && Math.abs(rotateDelta)>=0.00001 && Math.hypot(current.dx,current.dy)>=3;
+    cancel();
+    if (!shouldApply) {
+      if (current.action === "resize" && !current.valid) send("gesture-invalid", {message:"Resize needs positive width and height."});
+      return;
+    }
+    movable = resizable = rotatable = false;
+    send(message.type,message);
+  };
+  const choose = (node, unmapped = false) => {
+    cancel();
+    if (pendingTextEdit && pendingTextEdit.marker !== node?.getAttribute?.("data-workbench-marker")) pendingTextEdit = null;
+    if (pendingPictureReplace && !node) pendingPictureReplace = false;
+    target = node;
+    pick += 1;
+    verified = movable = resizable = rotatable = false;
+    draw();
+    if (!node) { send("clear", {unmapped}); return; }
+    send("selection", Object.assign({marker: marker(), pick,
+      slide: Number(node.closest(".slide")?.dataset.workbenchSlide)}, inspectStyles(node)));
+  };
+  document.querySelectorAll("[data-workbench-marker]").forEach(node => { node.tabIndex = 0; });
+  document.addEventListener("compositionstart", e => {
+    if (e.target === textEditInput) textComposing = true;
+  });
+  document.addEventListener("compositionend", e => {
+    if (e.target === textEditInput) textComposing = false;
+  });
+  document.addEventListener("input", e => {
+    if (textEditInput?.contains(e.target)) { draw(); formatState(); }
+  });
+  document.addEventListener("focusout", e => {
+    if (e.target === textEditInput) endTextEdit(false);
+  });
+  document.addEventListener("selectionchange", () => { if (textEditing) formatState(); });
+  document.addEventListener("paste", e => {
+    if (!textEditInput?.contains(e.target)) return;
+    e.preventDefault();
+    const plain = e.clipboardData?.getData("text/plain");
+    if (plain) document.execCommand("insertText", false, plain);
+  });
+  document.addEventListener("drop", e => { if (textEditInput?.contains(e.target)) e.preventDefault(); });
+  document.addEventListener("focusin", e => {
+    if (textEditInput?.contains(e.target)) return;
+    const node = mark(e.target);
+    if (node && node !== target) choose(node);
+  });
+  document.addEventListener("click", e => {
+    if (textEditInput?.contains(e.target)) return;
+    const node = mark(e.target);
+    if (node && node !== target) choose(node);
+  });
+  document.addEventListener("dblclick", e => {
+    const marked = mark(e.target);
+    if (!marked || textEditInput?.contains(e.target)) return;
+    const owner = marked.closest("[data-workbench-rich-owner]");
+    const node = owner && [...owner.querySelectorAll("*")].every(child =>
+      getComputedStyle(child).display.startsWith("inline") && !["absolute","fixed"].includes(getComputedStyle(child).position)
+    ) ? owner : marked;
+    const point = {x:e.clientX,y:e.clientY};
+    e.preventDefault();
+    e.stopPropagation();
+    const markerValue = node.getAttribute("data-workbench-marker");
+    if (node !== target) {
+      pendingTextEdit = {marker:markerValue, pick:pick+1, point};
+      pendingPictureReplace = true;
+      choose(node);
+      return;
+    }
+    if (!verified) {
+      pendingTextEdit = {marker:markerValue, pick, point};
+      pendingPictureReplace = true;
+      return;
+    }
+    if (textEditable) beginTextEdit(point);
+    else if (pictureEditable) send("picture-replace-request", {marker:marker(),pick});
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    if (textEditing) {
+      if (textEditInput.contains(e.target)) return;
+      endTextEdit(false);
+    }
+    const handle = e.target.closest?.("[data-workbench-handle]")?.dataset.workbenchHandle;
+    const node = mark(e.target) || (handle ? target : null);
+    if (!node) { choose(null, !e.target.matches("html,body,.slide")); return; }
+    e.preventDefault();
+    if (handle) e.target.closest("[data-workbench-handle]").focus({preventScroll:true});
+    else node.focus({preventScroll: true});
+    if (node !== target) choose(node);
+    const action = handle === "rotate" ? "rotate" : resizeNames.includes(handle) ? "resize" : "move";
+    if (handle && (action === "resize" ? !resizable : !rotatable)) return;
+    if (!handle && verified && !movable) return;
+    const captureTarget = handle ? e.target.closest("[data-workbench-handle]") : node;
+    beginGesture(action, handle, e, captureTarget);
+  });
+  document.addEventListener("pointermove", e => {
+    if (!drag || drag.pointer !== e.pointerId || drag.ended) return;
+    drag.dx = e.clientX - drag.x;
+    drag.dy = e.clientY - drag.y;
+    updateGesture();
+  });
+  document.addEventListener("pointerup", e => {
+    if (!drag || drag.pointer !== e.pointerId) return;
+    Object.assign(drag, {dx: e.clientX - drag.x, dy: e.clientY - drag.y, ended: true});
+    updateGesture();
+    finish();
+  });
+  document.addEventListener("lostpointercapture", () => { if (!drag?.ended) cancel(); });
+  document.addEventListener("pointercancel", cancel);
+  document.addEventListener("dragstart", e => e.preventDefault());
+  window.addEventListener("blur", cancel);
+  const nudge = step => {
+    if (!verified) { pendingNudge = step; return; }
+    if (!movable) return;
+    movable = false;
+    send("move", {marker: marker(), pick, dx: step[0], dy: step[1]});
+  };
+  document.addEventListener("keydown", e => {
+    if (!textEditing && !e.target.isContentEditable && !e.repeat && !e.isComposing && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const action = e.code === "KeyO" ? "open" : e.code === "KeyF" ? "reveal" : null;
+      if (action) { e.preventDefault(); send("artifact-action-shortcut", {action}); return; }
+    }
+    if (textEditInput?.contains(e.target)) {
+      if (e.isComposing || textComposing || e.keyCode === 229) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["b", "i"].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        formatSelection(e.key.toLowerCase() === "b" ? "bold" : "italic");
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        endTextEdit(false);
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        endTextEdit(true);
+      }
+      return;
+    }
+    const control = e.target.closest?.("[data-workbench-handle]");
+    if (control && /^Arrow/.test(e.key)) {
+      if (control.dataset.workbenchHandle === "rotate" && rotatable) {
+        const delta = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
+        if (delta) { e.preventDefault(); rotatable = false; send("rotate", {marker:marker(),pick,angle:((rotationAngle+delta)%360+360)%360}); }
+        return;
+      }
+      const handle = control.dataset.workbenchHandle;
+      if (resizeNames.includes(handle) && resizable) {
+        const delta = {ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowDown:[0,1],ArrowUp:[0,-1]}[e.key];
+        if (delta) { e.preventDefault(); resizable = false; send("resize", {marker:marker(),pick,handle,dx:delta[0],dy:delta[1]}); }
+        return;
+      }
+    }
+    if (e.key === "Escape") {
+      if (drag) cancel(); else choose(null);
+      e.preventDefault();
+      return;
+    }
+    const step = {ArrowRight:[1,0], ArrowLeft:[-1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[e.key];
+    if (step && target && (!verified || movable) && !drag && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      nudge(step);
+    }
+  });
+  window.addEventListener("message", e => {
+    if (e.source !== window.parent || e.data?.channel !== channel) return;
+    if (e.data.type === "format-text" && e.data.pick === pick && textEditing) {
+      if (e.data.command === "apply") endTextEdit(true);
+      else formatSelection(e.data.command);
+      return;
+    }
+    if (e.data.type === "cancel-text-edit") {
+      if (textEditing) endTextEdit(false);
+      pendingTextEdit = null;
+      pendingPictureReplace = false;
+      return;
+    }
+    if (e.data.type === "show-slide") {
+      if (target && Number(target.closest(".slide")?.dataset.workbenchSlide) !== e.data.index + 1) choose(null);
+      activate(e.data.index);
+    } else if (e.data.type === "reselect") {
+      const node = document.querySelector('[data-workbench-marker="' + CSS.escape(e.data.marker) + '"]');
+      restoreFocusHandle = e.data.handle || null;
+      if (node?.getClientRects().length) node.focus({preventScroll:true});
+    } else if (e.data.type === "selection-result" && e.data.pick === pick) {
+      verified = true;
+      movable = e.data.movable;
+      resizable = !!e.data.resizable;
+      rotatable = !!e.data.rotatable;
+      rotationAngle = Number.isFinite(e.data.angle) ? e.data.angle : 0;
+      textEditable = !!e.data.textEditable;
+      pictureEditable = !!e.data.pictureEditable;
+      if (target) target.style.cursor = movable ? "move" : "default";
+      if (drag) {
+        if (drag.action === "move" ? movable : drag.action === "resize" ? resizable : rotatable) updateGesture();
+        else cancel();
+      } else draw();
+      if (!drag && restoreFocusHandle) {
+        const control = handles.get(restoreFocusHandle);
+        restoreFocusHandle = null;
+        if (control && !control.hidden) control.focus({preventScroll:true});
+      }
+      finish();
+      if (pendingTextEdit?.marker === marker() && pendingTextEdit.pick === pick) {
+        const point = pendingTextEdit.point;
+        pendingTextEdit = null;
+        if (textEditable) beginTextEdit(point);
+        else if (pictureEditable && pendingPictureReplace) send("picture-replace-request", {marker:marker(),pick});
+        pendingPictureReplace = false;
+      }
+      if (pendingNudge) { const step = pendingNudge; pendingNudge = null; nudge(step); }
+    }
+  });
+  document.addEventListener("keydown", e => {
+    if (e.defaultPrevented || e.altKey || !(e.ctrlKey || e.metaKey)) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']")) return;
+    const key = e.key.toLowerCase();
+    const action = key === "z" ? (e.shiftKey ? "redo" : "undo") : key === "y" ? "redo" : null;
+    if (!action) return;
+    e.preventDefault();
+    send("history", {action});
+  });
+"""
+
+
+def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]], revision: int) -> str:
     # Keep this script self-contained: it is the only executable code allowed
     # in the Preview frame, and it communicates through postMessage only.
     chart_projection_json = (
@@ -722,7 +1297,7 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     return f"""<script nonce=\"{nonce}\">
 (() => {{
   const channel = "officecli-workbench-preview";
-  const send = (type, data) => window.parent.postMessage(Object.assign({{channel, type}}, data || {{}}), "*");
+  const send = (type, data) => window.parent.postMessage(Object.assign({{channel, type, renderRevision: {revision}}}, data || {{}}), "*");
   const chartProjections = {chart_projection_json};
   const inspectedProperties = new Set([
     "font-family", "font-size", "color", "font-weight", "font-style", "text-align", "font", "all",
@@ -738,9 +1313,10 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     [
       "font-family", "font-size", "color", "font-weight", "font-style", "text-align", "display",
       "background-color", "background-image", "border-color", "border-width", "opacity", "object-fit",
-      "border-radius", "width", "height",
+      "border-radius", "position", "left", "top", "width", "height", "transform", "transform-origin", "box-sizing",
       "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
       "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+      "padding-left", "padding-right", "padding-top", "padding-bottom", "margin-left", "margin-top",
       "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
     ].forEach((name) => {{
       styles[name] = computed.getPropertyValue(name);
@@ -784,7 +1360,7 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     for (let element = target, scope = "element"; element; element = element.parentElement, scope = "ancestor") {{
       collectDeclarations(element.style, "element.style", scope);
       for (const sheet of document.styleSheets) {{
-        if (sheet.ownerNode && sheet.ownerNode.hasAttribute("data-workbench-geometry-projection")) continue;
+        if (sheet.ownerNode === selectionStyle || sheet.ownerNode === shapeProjectionStyle) continue;
         try {{ if (sheet.cssRules) visitRules(sheet.cssRules, element, scope); }}
         catch (_) {{ rulesComplete = false; }}
       }}
@@ -794,7 +1370,6 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
   const slides = Array.from(document.querySelectorAll(".slide"));
   const shapeProjectionStyle = document.createElement("style");
   shapeProjectionStyle.nonce = "{nonce}";
-  shapeProjectionStyle.dataset.workbenchGeometryProjection = "true";
   shapeProjectionStyle.textContent = [
     '[data-workbench-preview-shape="ellipse"] {{ border-radius: 50% !important; }}',
     '[data-workbench-preview-shape="roundRect"] {{ border-radius: var(--workbench-roundrect-radius) !important; }}',
@@ -826,20 +1401,21 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     const spec = chartProjections[chart.getAttribute("data-workbench-marker")];
     if (!spec || !Array.isArray(spec.categories) || !Array.isArray(spec.series)) return;
     const width = parseFloat(getComputedStyle(chart).width) || 760;
-    const height = parseFloat(getComputedStyle(chart).height) || 480;
-    const oldProjection = chart.querySelector(".workbench-chart-projection");
-    if (oldProjection) oldProjection.remove();
+    const boxHeight = parseFloat(getComputedStyle(chart).height) || 480;
+    const hasAxisTitles = spec.category_axis_title || spec.value_axis_title;
     const left = Math.min(132, Math.max(54, width * 0.2));
     const right = width - 12;
-    const top = Math.min(76, Math.max(45, height * 0.28));
-    const rowHeight = Math.max(15, Math.min(30, (height - top - 8) / Math.max(1, spec.series.length)));
+    const top = hasAxisTitles ? 76 : 64;
+    // Fit the full table into a short chart using the SVG's uniform scale.
+    const height = Math.max(boxHeight, top + 15 * spec.series.length + 8);
+    const rowHeight = Math.min(30, (height - top - 8) / spec.series.length);
     const columnWidth = Math.max(1, (right - left) / Math.max(1, spec.categories.length));
     const svg = svgElement("svg", {{
       class: "workbench-chart-projection",
       "aria-label": `${{spec.type}} chart semantic projection: ${{spec.categories.length}} categories, ${{spec.series.length}} series`,
       role: "table",
       viewBox: `0 0 ${{width}} ${{height}}`,
-      preserveAspectRatio: "none",
+      preserveAspectRatio: "xMinYMin meet",
     }});
     svg.style.cssText = "display:block;width:100%;height:100%;pointer-events:none;overflow:hidden;background:#fff";
     const title = svgElement("text", {{x: 10, y: 18, fill: "#0f172a", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": Math.max(11, Math.min(16, height * 0.04)), "font-weight": 700}});
@@ -849,14 +1425,25 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     const hole = spec.hole_size == null ? "" : ` · Hole: ${{spec.hole_size}}%`;
     summary.textContent = `${{String(spec.type).toUpperCase()}} · Legend: ${{spec.legend}} · Labels: ${{spec.labels}} · Number format: ${{spec.value_axis_number_format}}${{hole}}`;
     svg.appendChild(summary);
-    if (spec.category_axis_title || spec.value_axis_title) {{
+    if (hasAxisTitles) {{
       const axes = svgElement("text", {{x: 10, y: 47, fill: "#64748b", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": 9}});
       axes.textContent = `Axes: ${{spec.category_axis_title || "—"}} / ${{spec.value_axis_title || "—"}}`;
       svg.appendChild(axes);
     }}
+    const clips = svgElement("defs", {{}});
+    svg.appendChild(clips);
+    const columnClip = (key, x, cellWidth) => {{
+      const id = chart.dataset.workbenchMarker + "-column-" + key;
+      const clip = svgElement("clipPath", {{id}});
+      clip.appendChild(svgElement("path", {{d: `M${{x}} 0h${{Math.max(0, cellWidth)}}v${{height}}H${{x}}z`}}));
+      clips.appendChild(clip);
+      return `url(#${{id}})`;
+    }};
+    const nameClip = columnClip("series", 20, left - 22);
+    const columnClips = spec.categories.map((_, i) => columnClip(i, left + i * columnWidth + 1, columnWidth - 2));
     spec.categories.forEach((category, index) => {{
       const x = left + columnWidth * (index + 0.5);
-      const header = svgElement("text", {{x, y: top - 8, "text-anchor": "middle", fill: "#334155", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": Math.max(6, Math.min(11, columnWidth * 0.2)), "textLength": Math.max(1, columnWidth - 3), "lengthAdjust": "spacingAndGlyphs"}});
+      const header = svgElement("text", {{x, y: top - 8, "text-anchor": "middle", fill: "#334155", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": Math.max(6, Math.min(11, columnWidth * 0.2)), "clip-path": columnClips[index]}});
       header.textContent = String(category);
       const tip = svgElement("title", {{}}); tip.textContent = `Category ${{index + 1}}: ${{category}}`; header.appendChild(tip);
       svg.appendChild(header);
@@ -866,36 +1453,38 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
       const y = top + rowIndex * rowHeight;
       const color = /^#[0-9a-f]{{6}}$/i.test(String(series.color || "")) ? String(series.color) : "#64748b";
       svg.appendChild(svgElement("rect", {{x: 8, y: y + 1, width: 8, height: 8, fill: color}}));
-      const name = svgElement("text", {{x: 21, y: y + 9, fill: "#334155", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": 9, "textLength": Math.max(1, left - 28), "lengthAdjust": "spacingAndGlyphs"}});
+      const name = svgElement("text", {{x: 21, y: y + 9, fill: "#334155", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": 9, "clip-path": nameClip}});
       name.textContent = String(series.name);
       const seriesTip = svgElement("title", {{}}); seriesTip.textContent = `Series ${{rowIndex + 1}}: ${{series.name}}, color ${{series.color}}`; name.appendChild(seriesTip);
       svg.appendChild(name);
       series.values.forEach((value, categoryIndex) => {{
         const x = left + columnWidth * (categoryIndex + 0.5);
-        const cell = svgElement("text", {{x, y: y + 9, "text-anchor": "middle", fill: "#0f172a", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": Math.max(6, Math.min(11, columnWidth * 0.2)), "textLength": Math.max(1, columnWidth - 3), "lengthAdjust": "spacingAndGlyphs"}});
+        const cell = svgElement("text", {{x, y: y + 9, "text-anchor": "middle", fill: "#0f172a", "font-family": "Segoe UI, Microsoft YaHei, sans-serif", "font-size": Math.max(6, Math.min(11, columnWidth * 0.2)), "clip-path": columnClips[categoryIndex]}});
         cell.textContent = String(value);
         const valueTip = svgElement("title", {{}}); valueTip.textContent = `${{series.name}} · ${{spec.categories[categoryIndex]}}: ${{value}}`; cell.appendChild(valueTip);
         svg.appendChild(cell);
       }});
       svg.appendChild(svgElement("line", {{x1: 6, y1: y + rowHeight, x2: right, y2: y + rowHeight, stroke: "#cbd5e1", "stroke-width": 0.7}}));
     }});
-    chart.insertBefore(svg, chart.querySelector("script[data-pptx-chart-spec]"));
+    chart.replaceChildren(svg, chart.querySelector("script[data-pptx-chart-spec]"));
   }};
   const renderChartProjections = () => document.querySelectorAll("[data-pptx-chart]").forEach(renderChartProjection);
   const initial = Math.max(0, slides.findIndex((slide) => slide.classList.contains("active")));
+  let activeSlide = initial;
   slides.forEach((slide) => {{
     slide.dataset.workbenchOriginalDisplay = getComputedStyle(slide).display;
   }});
   const activate = (index) => {{
     const selected = Math.max(0, Math.min(Number(index) || 0, slides.length - 1));
+    activeSlide = selected;
     slides.forEach((slide, i) => {{
       slide.style.display = i === selected ? (slide.dataset.workbenchOriginalDisplay === "none" ? "block" : slide.dataset.workbenchOriginalDisplay) : "none";
       slide.dataset.workbenchSlideState = i === selected ? "current" : "hidden";
     }});
-    send("slide", {{index: selected + 1}});
+    send("slide", {{index: selected + 1, ...fit()}});
   }};
   const fit = () => {{
-    const slide = slides[0];
+    const slide = slides[activeSlide];
     if (!slide) return;
     const width = parseFloat(getComputedStyle(slide).width) || 1920;
     const height = parseFloat(getComputedStyle(slide).height) || 1080;
@@ -906,24 +1495,13 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]]) -
     document.body.style.height = height + "px";
     document.body.style.transformOrigin = "0 0";
     document.body.style.transform = `scale(${{Math.max(0.01, scale)}})`;
+    return {{width, height}};
   }};
-  document.addEventListener("click", (event) => {{
-    const target = event.target && event.target.closest ? event.target.closest("[data-workbench-marker]") : null;
-    if (!target) return;
-    send("selection", Object.assign(
-      {{marker: target.getAttribute("data-workbench-marker"), slide: Number(target.closest(".slide")?.dataset.workbenchSlide || 0)}},
-      inspectStyles(target),
-    ));
-  }});
-  window.addEventListener("message", (event) => {{
-    if (event.source !== window.parent || !event.data || event.data.channel !== channel || event.data.type !== "show-slide") return;
-    activate(event.data.index);
-  }});
+  {_CANVAS_INPUT}
   slides.forEach((slide, index) => {{ slide.dataset.workbenchSlide = String(index + 1); }});
   renderChartProjections();
   renderShapeProjections();
-  fit();
-  window.addEventListener("resize", fit);
+  window.addEventListener("resize", () => {{ fit(); cancel(); }});
   activate(initial);
   send("ready", {{slideCount: slides.length, currentSlide: initial + 1}});
 }})();
@@ -936,6 +1514,7 @@ def build_preview(
     asset_root: Path,
     resource_base_url: str,
     preview_origin: str,
+    revision: int = 0,
 ) -> PreviewProduct:
     """Instrument one draft in memory and return the isolated Preview product."""
     parser = _SourceParser(text)
@@ -1005,8 +1584,10 @@ def build_preview(
             and inner_end is not None
             and "<" not in inner
         )
+        rich_text = kind == "text" and event.inline_text_only and not parser.repaired and inner_end is not None
         entry.update(
             {
+                "rich_text_editable": rich_text,
                 "text_start": inner_start if editable_text else None,
                 "text_end": inner_end if editable_text else None,
                 "text_value": unescape(inner) if editable_text else None,
@@ -1043,7 +1624,8 @@ def build_preview(
             if projection is not None:
                 chart_projections[marker] = projection
         source_map[marker] = entry
-        replacements.append((event.start, event.end, _insert_marker(sanitized, marker)))
+        rich_owner = rich_text and event.tag not in SUPPORTED_INLINE_ELEMENTS
+        replacements.append((event.start, event.end, _insert_marker(sanitized, marker, rich_owner=rich_owner)))
 
     for start, end in parser.style_data:
         value = _sanitize_css(
@@ -1072,7 +1654,7 @@ def build_preview(
         f'<meta http-equiv="Content-Security-Policy" content="{escape(csp, quote=True)}">'
         '<style data-workbench-style="ephemeral">html,body{margin:0;overflow:hidden;}</style>'
     )
-    script = _injected_script(nonce, chart_projections)
+    script = _injected_script(nonce, chart_projections, revision)
     insertions: dict[int, list[str]] = {}
     if parser.head_end is not None:
         insertions.setdefault(parser.head_end, []).append(prefix)

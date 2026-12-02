@@ -198,3 +198,23 @@ def test_inline_important_longhand_and_shorthand_remain_read_only() -> None:
         apply_text_patch(html, selection, {"kind": "property", "name": "color", "value": "#445566"}, matched)
     with pytest.raises(ValueError, match="!important"):
         apply_text_patch(html, selection, {"kind": "property", "name": "font-size", "value": "16px"}, matched)
+
+
+def test_rich_text_preserves_source_attributes_and_validates_new_markup():
+    raw = "<span class='accent' lang='zh'>old</span>"
+    html = f'<section class="slide"><p>{raw}</p></section>'
+    _, selection = _select(html)
+    def patch(nodes):
+        return apply_text_patch(html, selection, {"kind": "rich-text", "content": nodes}, {})["text"]
+    assert patch([{"ref": 0, "children": [{"tag": "i", "children": ["<&"]}]}]) == html.replace("old", "<i>&lt;&amp;</i>")
+    for node in ({"tag": "img"}, {"ref": 2}, {"ref": 0, "style": "color:red"},
+                 {"tag": "b", "children": ["x"], "weight": "bold; color:red"}):
+        with pytest.raises(ValueError):
+            patch([node])
+    for child in ('<span id="anchored">x</span>', '<a href="local.html">link</a>', '<img src="example.png">', '<!--note-->'):
+        html = html.replace(raw, child)
+        _, selection = _select(html)
+        assert not selection["rich_text_editable"]
+        with pytest.raises(ValueError):
+            patch(["different"])
+        html = html.replace(child, raw)

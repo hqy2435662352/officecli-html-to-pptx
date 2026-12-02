@@ -388,10 +388,11 @@ async def test_browser_shape_picture_patch_save_check_and_native_build(tmp_path:
             ) > 0
 
             await preview.locator("#shape").click(force=True)
-            await expect(page.locator("#inspector-selection")).to_contain_text("Slide 1 · shape · <div>", timeout=5000)
+            await expect(page.locator("#inspector-type")).to_contain_text("形状", timeout=5000)
             await expect(page.locator('select[aria-label="data-pptx-shape-geometry value"]')).to_be_enabled()
-            await expect(page.locator("#inspector-fields")).to_contain_text("Local override:")
+            await expect(page.locator("#inspector-hint")).to_contain_text("只修改当前对象")
             await page.locator('select[aria-label="data-pptx-shape-geometry value"]').select_option("ellipse")
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("ellipse", timeout=5000)
             await expect(page.locator("#source-diff")).to_contain_text("border-radius: 50%", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
@@ -401,7 +402,7 @@ async def test_browser_shape_picture_patch_save_check_and_native_build(tmp_path:
             fill = page.locator('input[aria-label="background-color value"]')
             await expect(fill).to_be_enabled(timeout=5000)
             await fill.fill("#00aacc")
-            await page.get_by_role("button", name="Apply background-color").click()
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("#00aacc", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
             assert await preview.locator("#shape").evaluate("element => getComputedStyle(element).backgroundColor") == "rgb(0, 170, 204)"
@@ -410,7 +411,7 @@ async def test_browser_shape_picture_patch_save_check_and_native_build(tmp_path:
             border_color = page.locator('input[aria-label="border-color value"]')
             await expect(border_color).to_be_enabled(timeout=5000)
             await border_color.fill("#ff0000")
-            await page.get_by_role("button", name="Apply border-color").click()
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("#ff0000", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
 
@@ -418,7 +419,7 @@ async def test_browser_shape_picture_patch_save_check_and_native_build(tmp_path:
             border_width = page.locator('input[aria-label="border-width value"]')
             await expect(border_width).to_be_enabled(timeout=5000)
             await border_width.fill("6px")
-            await page.get_by_role("button", name="Apply border-width").click()
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("6px", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
 
@@ -426,19 +427,19 @@ async def test_browser_shape_picture_patch_save_check_and_native_build(tmp_path:
             opacity = page.locator('input[aria-label="opacity value"]')
             await expect(opacity).to_be_enabled(timeout=5000)
             await opacity.fill("0.5")
-            await page.get_by_role("button", name="Apply opacity").click()
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("0.5", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
 
             await preview.locator("#shape").click(force=True)
-            await page.locator("#inspector-text").fill("Ready <A>")
-            await page.locator("#apply-text").click()
+            await page.locator('[aria-label="text value"]').fill("Ready <A>")
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("Ready &lt;A&gt;", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
             assert await preview.locator("#shape").inner_text() == "Ready <A>"
 
             await preview.locator("#picture").click(force=True)
-            await expect(page.locator("#inspector-selection")).to_contain_text("Slide 1 · picture · <img>", timeout=5000)
+            await expect(page.locator("#inspector-type")).to_contain_text("图片", timeout=5000)
             await page.locator('input[aria-label="Replacement image file, up to 10 MiB"]').set_input_files(str(replacement_path))
             await expect(page.locator("#source-diff")).to_contain_text("data:image/png", timeout=10000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)

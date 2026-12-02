@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <title>Product 0.6.3 Workbench acceptance</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; width: 100%; height: 100%; }
+      body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+      h1, p { margin: 0; }
+      .slide { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #f6f8fb; }
+      .slide-title { position: absolute; left: 100px; top: 64px; width: 1720px; height: 76px; color: #17324d; font-size: 46px; line-height: 1.2; }
+      .slide-subtitle { position: absolute; left: 102px; top: 145px; width: 1700px; height: 46px; color: #526577; font-size: 24px; }
+      .shared-copy { color: #155e75; font-size: 30px; }
+      .simple-leaf { position: absolute; left: 110px; top: 232px; width: 790px; height: 100px; }
+      .shared-sibling { position: absolute; left: 110px; top: 350px; width: 790px; height: 100px; }
+      .mixed-parent { position: absolute; left: 110px; top: 510px; width: 850px; height: 140px; color: #344e63; font-size: 34px; line-height: 1.4; }
+      .safe-shape { position: absolute; left: 1030px; top: 232px; width: 360px; height: 220px; padding: 24px; border: 6px solid #0f766e; background: #ccfbf1; color: #134e4a; font-size: 38px; font-weight: 700; text-align: center; }
+      .referenced-shape { position: absolute; left: 1490px; top: 232px; width: 320px; height: 220px; padding: 20px; border: 5px solid #b42318; background: #fff1f0; color: #7a271a; font-size: 30px; text-align: center; }
+      .shape-reference { position: absolute; left: 1490px; top: 466px; width: 320px; color: #7a271a; font-size: 21px; }
+      .package-picture { position: absolute; left: 1160px; top: 560px; width: 440px; height: 294px; object-fit: contain; }
+      .page-note { position: absolute; left: 110px; bottom: 32px; width: 1700px; height: 42px; color: #526577; font-size: 21px; }
+      .acceptance-table { position: absolute; left: 100px; top: 230px; width: 800px; height: 410px; border-collapse: collapse; table-layout: fixed; font-size: 28px; }
+      .acceptance-table th, .acceptance-table td { height: 96px; padding: 18px; border: 3px solid #475569; text-align: center; vertical-align: middle; }
+      .acceptance-table th { background: #1d4ed8; color: #fff; }
+      .acceptance-table td { background: #fff; color: #17324d; }
+      .native-chart { position: absolute; left: 1040px; top: 230px; width: 780px; height: 410px; overflow: hidden; border: 2px solid #cbd5e1; border-radius: 10px; background: #fff; padding: 14px; }
+      .chart-reference { width: 100%; height: 220px; }
+      .localized-region { position: absolute; left: 340px; top: 270px; width: 1240px; height: 480px; padding: 42px; border: 5px solid #be123c; border-radius: 20px; background: #fff1f2; color: #881337; font-size: 38px; line-height: 1.4; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="slide active" aria-label="Canvas editing and source ownership">
+        <h1 class="slide-title">包装线交付复核</h1>
+        <p class="slide-subtitle">固定像素画布：文字、原生形状和本地图片可选中编辑</p>
+        <p class="shared-copy simple-leaf">简单文字：拖动、改色并保留同类文字样式</p>
+        <p class="shared-copy shared-sibling">同类文字：验证局部覆盖不改变本段</p>
+        <p class="mixed-parent">复杂文字包含 <strong>粗体片段</strong> 与 <span>独立文字片段</span>，可选中文字调整格式。</p>
+        <div class="safe-shape" data-pptx-shape-geometry="rect">抽检完成</div>
+        <div id="referenced-shape" class="referenced-shape" data-pptx-shape-geometry="rect">有 HTML 引用的状态框</div>
+        <p class="shape-reference" aria-describedby="referenced-shape">此说明引用上方状态框，因此该形状不能安全复制或删除。</p>
+        <img class="package-picture" alt="本批次包装箱" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAYAAADSm7GJAAACg0lEQVR4nO3cPU5CQRTF8cG4D43rcAnUNrYmFi6AgpqCBViY2NpY0xIaN0BvREsb4w60OnFC3kMezJ1775n7X8Dwkl8OPD8eo9fPr58U0XaifQGRbAFMXgCTF8DkBTB5AUxeAJMXwOQFMHnNAN89PGlfgkoj9l9V9sHe315XvhKdaIGHLJYZmwq4xNswGzYFsMTnKwu0a+BaN06esV0Ca94Re8N2A2zxxxwP2OaBLcJ2ZRXbLLAX2K4sYZsD9gzblTa2CWA21K60oFWBW4Dtqia2CnCrsF1JY1cFDtj+1stVenl+LH7uafETtwrU3a2XK9HzxYDHk1k6uziXOt590rBIdMEfb+8ppRTQWbVgkfhbdEp/0Cm1i10bFlUBzmtt1VqwqDowYl+1NixSA85jWrUVWGQCGHletTVYZAo4z8uqrcIis8DI6qqtwyLzwHkWVu0FFrkCRhqr9gaLXALnSa/aKyxyD4xKr9o7LKIBzjtm1SywiBIYDVk1GyyiBs7rWzUrLGoGGAH6e7PRvZBKNfMAeKsFMHkBTF4AkxfA5AUweQFMXgCTF8DkBTB5YsCL+TQt5lOp46M9E19wQOtW/fng8WRW8+V6s/THBonHRpHaE/7a0BaAJWGRie/o0MDWBK4Bi0wAo5rQGsA1YZEpYFQDuhawBmqeSWAkCS0NrA2LTAMjCWgpYCuwyAUwKgldGtgaLHIFjEpAlwK2CotcAqNjoI8Ftg6LXAOjQ6APBfYCiyiA0RDoocDeYBEVcN5/2PsAe0XNowVGfdC7gBlgET0w2obuAmaCRc0AI0DnwIywqDlgdHl1Qw2LmgVupfinO/ICmLwAJi+AyQtg8gKYvAAm7xeaQW/qdqRpVgAAAABJRU5ErkJggg==">
+        <p class="page-note">安全形状可复制和删除；被辅助说明引用的形状会显示只读原因。替换图片时选用随语料提供的 package-inspected.png。</p>
+      </section>
+
+      <section class="slide" aria-label="Native Table and Chart selection">
+        <h1 class="slide-title">原生表格与图表检查</h1>
+        <p class="slide-subtitle">表格保留合并单元格所有权；图表预览按同一 ChartSpec 展示语义摘要。</p>
+        <table id="merged-table" class="acceptance-table" aria-label="合并单元格检查表">
+          <thead><tr><th colspan="2">包装批次</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr><td id="merged-anchor" rowspan="2" colspan="2">批次 A-203：已抽检</td><td>完成</td></tr>
+            <tr><td>待归档</td></tr>
+          </tbody>
+        </table>
+        <div id="semantic-chart" class="native-chart" data-pptx-chart>
+          <svg class="chart-reference" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 220" role="img" aria-label="与 ChartSpec 相符的参考图：纸箱 24/0，标签 24/0，托盘 18/6">
+            <rect width="740" height="220" fill="#ffffff"/>
+            <text x="370" y="24" fill="#17324d" font-family="sans-serif" font-size="20" font-weight="700" text-anchor="middle">包装材料检查数量</text>
+            <g stroke="#d9e2ec" stroke-width="1">
+              <path d="M70 55H700M70 87H700M70 119H700M70 151H700"/>
+            </g>
+            <g fill="#526577" font-family="sans-serif" font-size="14" text-anchor="end">
+              <text x="60" y="60">30</text><text x="60" y="92">20</text><text x="60" y="124">10</text><text x="60" y="156">0</text>
+            </g>
+            <text x="18" y="120" fill="#526577" font-family="sans-serif" font-size="14" text-anchor="middle" transform="rotate(-90 18 120)">数量</text>
+            <g fill="#0f766e"><rect x="142" y="74" width="42" height="77" rx="2"/><rect x="332" y="74" width="42" height="77" rx="2"/><rect x="522" y="93" width="42" height="58" rx="2"/></g>
+            <g fill="#f59e0b"><rect x="190" y="151" width="42" height="0"/><rect x="380" y="151" width="42" height="0"/><rect x="570" y="132" width="42" height="19" rx="2"/></g>
+            <g font-family="sans-serif" font-size="13" text-anchor="middle">
+              <text x="163" y="69" fill="#0f766e">24</text><text x="211" y="146" fill="#b45309">0</text>
+              <text x="353" y="69" fill="#0f766e">24</text><text x="401" y="146" fill="#b45309">0</text>
+              <text x="543" y="88" fill="#0f766e">18</text><text x="591" y="127" fill="#b45309">6</text>
+            </g>
+            <g fill="#344e63" font-family="sans-serif" font-size="15" text-anchor="middle"><text x="187" y="170">纸箱</text><text x="377" y="170">标签</text><text x="567" y="170">托盘</text></g>
+            <text x="385" y="190" fill="#526577" font-family="sans-serif" font-size="13" text-anchor="middle">物料</text>
+            <g font-family="sans-serif" font-size="13" fill="#344e63">
+              <rect x="270" y="205" width="12" height="7" fill="#0f766e"/><text x="288" y="212">已检查</text>
+              <rect x="368" y="205" width="12" height="7" fill="#f59e0b"/><text x="386" y="212">待检查</text>
+            </g>
+          </svg>
+          <script type="application/json" data-pptx-chart-spec>{"type":"column","categories":["纸箱","标签","托盘"],"series":[{"name":"已检查","values":[24,24,18],"color":"#0F766E"},{"name":"待检查","values":[0,0,6],"color":"#F59E0B"}],"presentation":{"title":"包装材料检查数量","legend":"bottom","labels":"value","categoryAxis":{"title":"物料"},"valueAxis":{"title":"数量","numberFormat":"integer"}}}</script>
+        </div>
+        <p class="page-note">Chart Preview 说明数据类别、系列、数值和受支持的呈现设置，不声明与最终图表像素等同。</p>
+      </section>
+
+      <section class="slide" aria-label="Localized visual fallback">
+        <h1 class="slide-title">局部视觉回退保持只读</h1>
+        <p class="slide-subtitle">标注区域作为单张本地图片交付，其内部文字不拆分为原生对象。</p>
+        <div id="localized-fallback" class="localized-region" data-pptx-rasterize="localized">
+          <strong>包装线客户专用说明</strong><br>
+          托盘放置完成后，请按客户规范核对包装标签、方向标记和外箱边距。该区域用于确认不可编辑的视觉回退行为。
+        </div>
+        <p class="page-note">选中回退区域可检查只读说明，不会显示原生文字、形状或图片编辑控件。</p>
+      </section>
+    </main>
+  </body>
+</html>

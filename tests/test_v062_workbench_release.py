@@ -1,4 +1,4 @@
-"""Focused Product 0.6.2 public Inspector release checks for ticket #49."""
+"""Focused #49 Inspector regression checks against the current product."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def test_v062_public_authorities_publish_exact_inspector_scope() -> None:
     payload = get_capabilities().as_dict()
     workbench = payload["data"]["workbench"]
 
-    assert PRODUCT_VERSION == "0.6.2"
+    assert PRODUCT_VERSION == "0.6.3"
     assert CONTRACT_VERSION == "1.3"
     assert payload["data"]["contract"]["version"] == CONTRACT_VERSION
     assert payload["data"]["rendering_compatibility"]["officecli"] == f">={FORMAL_OFFICECLI_VERSION}" == ">=1.0.151"
@@ -42,6 +42,8 @@ def test_v062_public_authorities_publish_exact_inspector_scope() -> None:
     }
     assert inspector["chart"]["families"] == ["column", "bar", "line", "pie", "doughnut"]
     assert inspector["chart"]["category_chart_series_counts"] == [1, 2, 3]
+    assert {"category_axis_title", "value_axis_title"} <= set(inspector["chart"]["properties"])
+    assert inspector["chart"]["axis_title_families"] == ["column", "bar", "line"]
     assert inspector["chart"]["part_to_whole_series_counts"] == [1]
     assert inspector["chart"]["preview"] == "semantic_projection_from_the_unique_inert_chart_spec"
     assert inspector["mutation"]["draft_compare_and_swap"] == ["draft_revision", "draft_sha256"]

@@ -23,9 +23,9 @@ SCENARIOS = ROOT / "tests" / "fixtures" / "v06_01_workbench_scenarios.md"
 def test_v061_release_authorities_publish_six_commands_and_workbench_policy() -> None:
     payload = get_capabilities().as_dict()
 
-    assert PRODUCT_VERSION == "0.6.2"
+    assert PRODUCT_VERSION == "0.6.3"
     assert CONTRACT_VERSION == "1.3"
-    assert payload["product"]["version"] == "0.6.2"
+    assert payload["product"]["version"] == "0.6.3"
     assert PUBLIC_COMMANDS == (
         "capabilities",
         "doctor",
@@ -133,5 +133,5 @@ def test_v061_corpus_preview_produces_verified_source_navigation(tmp_path: Path)
 
 def test_v061_plugin_manifest_uses_product_version() -> None:
     manifest = json.loads((ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.6.2"
+    assert manifest["version"] == "0.6.3"
     assert "Workbench" in manifest["description"]

@@ -1,4 +1,4 @@
-"""Source-authoritative, loopback-only Workbench session for Product 0.6.2.
+"""Source-authoritative, loopback-only Workbench session for Product 0.6.3.
 
 This module owns the source-authoritative Workbench slices: exact UTF-8 source
 load, an in-memory draft, conflict-checked atomic Save, draft recovery, the
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import difflib
 from enum import Enum
 import hashlib
 import hmac
@@ -20,7 +21,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import stat
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -32,6 +36,7 @@ from .application import _diagnostic_from_contract, build_author_html
 from .contract import check_contract_text
 from .protocol import Artifact, CommandResult, Diagnostic, result
 from .workbench_assets import INDEX_HTML
+from .workbench_move import apply_geometry, apply_move, inspect_move
 from .workbench_inspector import apply_text_patch, inspect_text_selection
 from .workbench_inspector_objects import (
     apply_chart_patch,
@@ -40,6 +45,7 @@ from .workbench_inspector_objects import (
     inspect_table_selection,
 )
 from .workbench_shape_picture import apply_shape_picture_patch, inspect_shape_picture_selection
+from .workbench_structure import apply_structure, inspect_structure
 from .workbench_preview import PreviewProduct, build_preview, resource_content_type
 
 
@@ -91,6 +97,86 @@ def _read_utf8(path: Path) -> tuple[str, str]:
             "invalid_input",
             f"Workbench source is not valid UTF-8: {path}",
         ) from exc
+
+
+def _spawn_artifact_command(
+    command: list[str],
+    *,
+    wait: bool = True,
+    timeout: float = 0.5,
+    timeout_success: bool = True,
+) -> bool:
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=sys.platform != "win32",
+        )
+    except OSError:
+        return False
+    if not wait:
+        return True
+    try:
+        return process.wait(timeout=timeout) == 0
+    except subprocess.TimeoutExpired:
+        if not timeout_success:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=0.1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return timeout_success
+
+
+def _launch_build_artifact(path: Path, action: str) -> str:
+    if sys.platform == "win32":
+        if action == "open":
+            try:
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            except OSError as exc:
+                raise WorkbenchError("build_artifact_open_failed", f"Could not open the build artifact: {exc}") from exc
+            return "file"
+        if _spawn_artifact_command(["explorer.exe", f"/select,{path}"], wait=False):
+            return "selected"
+    elif sys.platform == "darwin":
+        command = ["open", "-R", str(path)] if action == "reveal" else ["open", str(path)]
+        if _spawn_artifact_command(command):
+            return "selected" if action == "reveal" else "file"
+    elif action == "reveal":
+        gdbus = shutil.which("gdbus")
+        if gdbus and _spawn_artifact_command(
+            [
+                gdbus,
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.FileManager1",
+                "--object-path",
+                "/org/freedesktop/FileManager1",
+                "--method",
+                "org.freedesktop.FileManager1.ShowItems",
+                f"['{path.as_uri()}']",
+                "",
+            ],
+            timeout=0.75,
+            timeout_success=False,
+        ):
+            return "selected"
+        return _launch_build_artifact(path, "directory")
+    elif sys.platform != "win32":
+        opener = shutil.which("xdg-open")
+        target = path.parent if action == "directory" else path
+        if opener and _spawn_artifact_command([opener, str(target)]):
+            return "directory" if action == "directory" else "file"
+    raise WorkbenchError(
+        "build_artifact_open_failed",
+        "Could not open the build artifact or its folder with a desktop application.",
+    )
 
 
 def _identity_key(path: Path) -> str:
@@ -170,6 +256,7 @@ class WorkbenchDocument:
         self._last_error: dict[str, str] | None = None
         self._contract_check: dict[str, Any] | None = None
         self._build: dict[str, Any] | None = None
+        self._build_records: list[dict[str, Any]] = []
         self._lock = threading.RLock()
 
     @classmethod
@@ -291,6 +378,9 @@ class WorkbenchDocument:
                 "stale_preview",
                 "inspector_read_only",
                 "draft_preconditions_required",
+                "history_empty",
+                "history_mismatch",
+                "CONFLICT",
             }:
                 # A rejected user action does not make the source or Draft
                 # erroneous; retain its current lifecycle state.
@@ -326,11 +416,16 @@ class WorkbenchDocument:
             self._set_error_locked("recovery_write_failed", str(exc))
             raise WorkbenchError("recovery_write_failed", str(exc)) from exc
 
-    def set_draft(self, text: str, *, expected_revision: int, expected_sha256: str) -> None:
+    def set_draft(self, text: str, *, expected_revision: int, expected_sha256: str,
+                  require_current_disk: bool = False) -> None:
         if not isinstance(text, str):
             raise WorkbenchError("invalid_draft", "Draft text must be a JSON string")
         with self._lock:
             self._check_draft_preconditions_locked(expected_revision, expected_sha256)
+            if require_current_disk and self._refresh_state_locked() != self._source_sha256:
+                raise WorkbenchError("CONFLICT", "The source changed on disk. The current Draft was preserved.")
+            if require_current_disk and self._build and self._build.get("status") == "BUILDING":
+                raise WorkbenchError("build_in_progress", "Wait for Build Revision before changing the Draft.")
             self._assign_draft_locked(text)
 
     def restore_recovery(self, *, expected_revision: int, expected_sha256: str) -> None:
@@ -385,12 +480,27 @@ class WorkbenchDocument:
                 ),
                 "contract_check": contract_check,
                 "build": build,
+                "build_records": list(self._build_records),
             }
             if include_text:
                 payload["text"] = self._draft_text
             if self._last_error is not None:
                 payload["error"] = dict(self._last_error)
             return payload
+
+    def completed_build_record(self, target_pptx: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            record = next(
+                (
+                    item for item in reversed(self._build_records)
+                    if item.get("artifact_pair_complete")
+                    and (target_pptx is None or item.get("target_pptx") == target_pptx)
+                ),
+                None,
+            )
+            if record is None:
+                raise WorkbenchError("build_artifact_unavailable", "No completed build revision matches this action.")
+            return dict(record)
 
     def _contract_check_snapshot_locked(self) -> dict[str, Any]:
         if self._contract_check is None:
@@ -588,6 +698,10 @@ class WorkbenchDocument:
                 "result": build_result.as_dict(),
                 "diagnostics": [item.as_dict() for item in build_result.diagnostics],
             }
+            self._build_records.append({
+                key: self._build[key]
+                for key in ("status", "target_pptx", "target_evidence", "artifact_pair_complete", "initiating_sha256")
+            })
             if stale:
                 self._state = WorkbenchState.STALE
             elif build_result.status == "ERROR":
@@ -801,6 +915,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             "document": self.session.document.snapshot(),
             "recovery": self.session.document.recovery_summary(),
             "preview": self.session.preview_snapshot(include_html=include_preview_html),
+            "history": self.session.history_snapshot(),
         }
         if check is not None:
             payload["check"] = dict(check)
@@ -946,10 +1061,11 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "session_id": self.session.session_id,
                     "preview": self.session.preview_snapshot(include_html=True),
+                    "history": self.session.history_snapshot(),
                 }
             )
         elif parsed.path == "/api/recovery":
-            self._json({"ok": True, "recovery": self.session.document.recovery_summary()})
+            self._json({"ok": True, "recovery": self.session.document.recovery_summary(), "history": self.session.history_snapshot()})
         elif parsed.path.startswith("/api/asset/"):
             self._serve_asset(parsed.path[len("/api/asset/") :])
         else:
@@ -998,6 +1114,17 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 else:
                     self._json(self._document_response(build=build))
                 return
+            if parsed.path == "/api/build-artifact-action":
+                payload = self._read_json()
+                if not isinstance(payload, dict) or set(payload) - {"action", "target_pptx"}:
+                    raise WorkbenchError("invalid_build_artifact_action", "Build artifact action requires only action and optional target_pptx.")
+                action = payload.get("action")
+                target_pptx = payload.get("target_pptx")
+                if not isinstance(action, str) or action not in {"open", "reveal"} or (target_pptx is not None and not isinstance(target_pptx, str)):
+                    raise WorkbenchError("invalid_build_artifact_action", "Action must be open or reveal and target_pptx must be a string.")
+                outcome = self.session.build_artifact_action(action, target_pptx)
+                self._json({"ok": True, **outcome})
+                return
             if parsed.path == "/api/draft":
                 payload = self._read_json()
                 if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
@@ -1044,7 +1171,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     payload.get("computed"),
                     payload.get("matched_styles"),
                 )
-                self._json({"ok": True, "session_id": self.session.session_id, "selection": selection})
+                self._json({"ok": True, "session_id": self.session.session_id, "selection": selection, "history": self.session.history_snapshot()})
                 return
             if parsed.path == "/api/inspector/apply":
                 payload = self._read_json()
@@ -1065,6 +1192,29 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     draft_revision,
                     draft_sha,
                     payload.get("intent"),
+                )
+                self._json(
+                    self._document_response(
+                        check=applied["check"],
+                        source_patch=applied["source_patch"],
+                        include_preview_html=True,
+                    )
+                )
+                return
+            if parsed.path in {"/api/history/undo", "/api/history/redo"}:
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise WorkbenchError("invalid_history", "History request must be a JSON object")
+                revision = payload.get("draft_revision")
+                draft_sha = payload.get("draft_sha256")
+                if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+                    raise WorkbenchError("invalid_draft_revision", "History request requires a non-negative draft_revision")
+                if not isinstance(draft_sha, str):
+                    raise WorkbenchError("invalid_sha256", "History request requires draft_sha256")
+                applied = (
+                    self.session.undo(revision, draft_sha)
+                    if parsed.path.endswith("/undo")
+                    else self.session.redo(revision, draft_sha)
                 )
                 self._json(
                     self._document_response(
@@ -1119,11 +1269,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": False, "error": {"code": "not_found", "message": "Workbench API route not found."}}, HTTPStatus.NOT_FOUND)
         except WorkbenchError as exc:
-            self.session.document.record_error(exc.code, exc.message)
+            if parsed.path != "/api/build-artifact-action":
+                self.session.document.record_error(exc.code, exc.message)
             status = HTTPStatus.BAD_REQUEST
+            if exc.code == "build_artifact_unavailable":
+                status = HTTPStatus.NOT_FOUND
+            elif exc.code == "build_artifact_open_failed":
+                status = HTTPStatus.SERVICE_UNAVAILABLE
             if exc.code == "recovery_unavailable":
                 status = HTTPStatus.NOT_FOUND
-            elif exc.code in {"build_in_progress", "stale_draft", "stale_preview", "inspector_read_only"}:
+            elif exc.code in {"build_in_progress", "stale_draft", "stale_preview", "inspector_read_only", "CONFLICT", "history_empty", "history_mismatch"}:
                 status = HTTPStatus.CONFLICT
             self._json_error(exc, status)
         except (OSError, UnicodeError, ValueError, TypeError) as exc:
@@ -1146,6 +1301,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
 class WorkbenchSession:
     """Own one source path, token, draft, HTTP lifecycle, and recovery root."""
 
+    _HISTORY_MAX_ENTRIES = 32
+    _HISTORY_MAX_BYTES = 8 * 1024 * 1024
+
     def __init__(self, document: WorkbenchDocument, output_root: Path | None = None) -> None:
         self.document = document
         self.output_root = output_root or document.source_path.parent / ".officecli-workbench"
@@ -1164,6 +1322,10 @@ class WorkbenchSession:
         self._preview_draft_revision: int | None = None
         self._preview_error: dict[str, str] | None = None
         self._inspector_context: dict[tuple[int, int, str, str], dict[str, Any]] = {}
+        self._history_undo: list[dict[str, Any]] = []
+        self._history_redo: list[dict[str, Any]] = []
+        self._history_bytes = 0
+        self._history_message: str | None = None
 
     @classmethod
     def open(
@@ -1273,6 +1435,25 @@ class WorkbenchSession:
         finally:
             self._build_lock.release()
 
+    def build_artifact_action(self, action: str, target_pptx: str | None = None) -> dict[str, Any]:
+        if action not in {"open", "reveal"}:
+            raise WorkbenchError("invalid_build_artifact_action", "Action must be open or reveal.")
+        record = self.document.completed_build_record(target_pptx)
+        recorded_path = Path(str(record["target_pptx"]))
+        output_root = self.output_root.resolve()
+        try:
+            path = recorded_path.resolve(strict=True)
+            if recorded_path.is_symlink() or recorded_path.parent.resolve(strict=True) != output_root:
+                raise ValueError("recorded target is outside the output root or replaced with a symlink")
+            if path != recorded_path or not stat.S_ISREG(recorded_path.lstat().st_mode):
+                raise ValueError("recorded target is no longer a regular file")
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise WorkbenchError("build_artifact_unavailable", "The completed build artifact is missing or outside its output directory.") from exc
+        if path.suffix.lower() != ".pptx":
+            raise WorkbenchError("build_artifact_unavailable", "The completed build target is not a PPTX file.")
+        mode = _launch_build_artifact(path, action)
+        return {"action": action, "mode": mode, "target_pptx": str(path)}
+
     def start(self, *, port: int = 0) -> WorkbenchStartup:
         with self._lock:
             if self._server is not None:
@@ -1306,43 +1487,244 @@ class WorkbenchSession:
                 self._preview_status = WorkbenchPreviewState.STALE
             self._inspector_context.clear()
 
+    def history_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "can_undo": bool(self._history_undo),
+                "can_redo": bool(self._history_redo),
+                "undo_count": len(self._history_undo),
+                "redo_count": len(self._history_redo),
+                "message": self._history_message,
+            }
+
+    @staticmethod
+    def _history_diff(before: str, after: str) -> str:
+        return "\n".join(
+            difflib.unified_diff(
+                before.splitlines(),
+                after.splitlines(),
+                fromfile="Draft",
+                tofile="Draft",
+                lineterm="",
+            )
+        )
+
+    @staticmethod
+    def _history_entry_size(entry: Mapping[str, Any]) -> int:
+        strings = [entry["removed"], entry["inserted"], entry["property"]]
+        strings.extend(value for value in (entry["value_before"], entry["value_after"]) if value is not None)
+        return sum(len(value.encode("utf-8")) for value in strings) + 160
+
+    def _clear_history_locked(self, message: str) -> None:
+        self._history_undo.clear()
+        self._history_redo.clear()
+        self._history_bytes = 0
+        self._history_message = message
+
+    def _record_history_change_locked(
+        self,
+        before: str,
+        after: str,
+        source_patch: Mapping[str, Any] | None = None,
+    ) -> None:
+        if before == after:
+            return
+        prefix = 0
+        shared = min(len(before), len(after))
+        while prefix < shared and before[prefix] == after[prefix]:
+            prefix += 1
+        suffix = 0
+        while (
+            suffix < len(before) - prefix
+            and suffix < len(after) - prefix
+            and before[len(before) - suffix - 1] == after[len(after) - suffix - 1]
+        ):
+            suffix += 1
+        removed = before[prefix : len(before) - suffix if suffix else len(before)]
+        inserted = after[prefix : len(after) - suffix if suffix else len(after)]
+        patch = source_patch or {}
+        property_name = patch.get("property", "source")
+        if not isinstance(property_name, str):
+            property_name = "source"
+        value_before = patch.get("before")
+        value_after = patch.get("after")
+        # Keep small property values for useful Undo labels; large assets live
+        # only once in the reversible source delta.
+        if not isinstance(value_before, str) or len(value_before.encode("utf-8")) > 1024:
+            value_before = None
+        if not isinstance(value_after, str) or len(value_after.encode("utf-8")) > 1024:
+            value_after = None
+        entry = {
+            "start": prefix,
+            "removed": removed,
+            "inserted": inserted,
+            "before_sha256": _sha256_bytes(before.encode("utf-8")),
+            "after_sha256": _sha256_bytes(after.encode("utf-8")),
+            "property": property_name,
+            "value_before": value_before,
+            "value_after": value_after,
+            "local_override": bool(patch.get("local_override", False)),
+        }
+        size = self._history_entry_size(entry)
+        for redo_entry in self._history_redo:
+            self._history_bytes -= self._history_entry_size(redo_entry)
+        self._history_redo.clear()
+        self._history_undo.append(entry)
+        self._history_bytes += size
+        self._history_message = None
+        while len(self._history_undo) > 1 and (
+            len(self._history_undo) > self._HISTORY_MAX_ENTRIES
+            or self._history_bytes > self._HISTORY_MAX_BYTES
+        ):
+            oldest = self._history_undo.pop(0)
+            self._history_bytes -= self._history_entry_size(oldest)
+
+    @staticmethod
+    def _history_patch(entry: Mapping[str, Any], *, undo: bool) -> dict[str, Any]:
+        old_fragment = entry["inserted"] if undo else entry["removed"]
+        new_fragment = entry["removed"] if undo else entry["inserted"]
+        if entry["property"] == "source":
+            before = after = ""
+            diff = WorkbenchSession._history_diff(old_fragment, new_fragment)
+            if not diff:
+                diff = f"-{old_fragment}\n+{new_fragment}"
+        else:
+            before_value = entry["value_after"] if undo else entry["value_before"]
+            after_value = entry["value_before"] if undo else entry["value_after"]
+            before = old_fragment if before_value is None else before_value
+            after = new_fragment if after_value is None else after_value
+            diff = f"-{before}\n+{after}"
+        return {
+            "property": entry["property"],
+            "before": before,
+            "after": after,
+            "diff": diff,
+            "local_override": entry["local_override"],
+        }
+
+    def _apply_history(self, undo: bool, expected_revision: int, expected_sha256: str) -> dict[str, Any]:
+        with self._lock:
+            with self.document._lock:
+                self.document._check_draft_preconditions_locked(expected_revision, expected_sha256)
+            stack = self._history_undo if undo else self._history_redo
+            destination = self._history_redo if undo else self._history_undo
+            if not stack:
+                raise WorkbenchError("history_empty", "No current-session change is available to undo or redo.")
+            entry = stack[-1]
+            current = self.document.text
+            current_sha = _sha256_bytes(current.encode("utf-8"))
+            expected_current_sha = entry["after_sha256"] if undo else entry["before_sha256"]
+            if current_sha != expected_current_sha:
+                self._clear_history_locked("History was cleared because the Draft no longer matches its latest recorded change.")
+                raise WorkbenchError("history_mismatch", "Draft no longer matches the latest recorded history change.")
+            expected_fragment = entry["inserted"] if undo else entry["removed"]
+            replacement = entry["removed"] if undo else entry["inserted"]
+            start = entry["start"]
+            target = current[:start] + replacement + current[start + len(expected_fragment) :]
+            expected_target_sha = entry["before_sha256"] if undo else entry["after_sha256"]
+            if _sha256_bytes(target.encode("utf-8")) != expected_target_sha:
+                self._clear_history_locked("History was cleared because the recorded change no longer matches the Draft.")
+                raise WorkbenchError("history_mismatch", "Recorded history change no longer matches the Draft.")
+            patch = self._history_patch(entry, undo=undo)
+            try:
+                self.document.set_draft(
+                    target,
+                    expected_revision=expected_revision,
+                    expected_sha256=expected_sha256,
+                    require_current_disk=True,
+                )
+            except Exception:
+                if self.document.text != current:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
+            stack.pop()
+            destination.append(entry)
+            self._history_message = None
+            self.mark_preview_stale()
+            preview = self._render_preview_locked(target)
+            check = self.document.check()
+            patch.update({
+                "draft_revision": self.document.draft_revision,
+                "draft_sha256": self.document.draft_sha256,
+            })
+            return {"source_patch": patch, "preview": preview, "check": check}
+
+    def undo(self, expected_revision: int, expected_sha256: str) -> dict[str, Any]:
+        return self._apply_history(True, expected_revision, expected_sha256)
+
+    def redo(self, expected_revision: int, expected_sha256: str) -> dict[str, Any]:
+        return self._apply_history(False, expected_revision, expected_sha256)
+
     def update_draft(self, text: str, expected_revision: int, expected_sha256: str) -> None:
         with self._lock:
-            self.document.set_draft(
-                text,
-                expected_revision=expected_revision,
-                expected_sha256=expected_sha256,
-            )
+            before = self.document.text
+            try:
+                self.document.set_draft(
+                    text,
+                    expected_revision=expected_revision,
+                    expected_sha256=expected_sha256,
+                )
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
+            self._record_history_change_locked(before, text)
             self.mark_preview_stale()
 
     def check_draft(self, text: str, expected_revision: int, expected_sha256: str) -> dict[str, Any]:
         with self._lock:
+            before = self.document.text
             before_revision = self.document.draft_revision
-            checked = self.document.check(
-                text,
-                expected_revision=expected_revision,
-                expected_sha256=expected_sha256,
-            )
+            try:
+                checked = self.document.check(
+                    text,
+                    expected_revision=expected_revision,
+                    expected_sha256=expected_sha256,
+                )
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
             if self.document.draft_revision != before_revision:
+                self._record_history_change_locked(before, self.document.text)
                 self.mark_preview_stale()
             return checked
 
     def save_draft(self, patch: SourcePatch) -> dict[str, Any]:
         with self._lock:
+            before = self.document.text
             before_revision = self.document.draft_revision
-            outcome = self.document.save(patch)
+            try:
+                outcome = self.document.save(patch)
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
             if self.document.draft_revision != before_revision:
+                self._record_history_change_locked(before, self.document.text)
                 self.mark_preview_stale()
             return outcome
 
     def restore_draft(self, expected_revision: int, expected_sha256: str) -> None:
         with self._lock:
+            before = self.document.text
             before_revision = self.document.draft_revision
-            self.document.restore_recovery(
-                expected_revision=expected_revision,
-                expected_sha256=expected_sha256,
-            )
+            try:
+                self.document.restore_recovery(
+                    expected_revision=expected_revision,
+                    expected_sha256=expected_sha256,
+                )
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
             if self.document.draft_revision != before_revision:
+                self._record_history_change_locked(before, self.document.text)
                 self.mark_preview_stale()
 
     def update_and_render_preview(
@@ -1352,11 +1734,19 @@ class WorkbenchSession:
         expected_sha256: str,
     ) -> dict[str, Any]:
         with self._lock:
-            self.document.set_draft(
-                text,
-                expected_revision=expected_revision,
-                expected_sha256=expected_sha256,
-            )
+            before = self.document.text
+            try:
+                self.document.set_draft(
+                    text,
+                    expected_revision=expected_revision,
+                    expected_sha256=expected_sha256,
+                )
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
+            self._record_history_change_locked(before, text)
             self.mark_preview_stale()
             return self._render_preview_locked(text)
 
@@ -1416,6 +1806,7 @@ class WorkbenchSession:
                 asset_root=self.document.asset_root,
                 resource_base_url=resource_base_url,
                 preview_origin=startup.base_url,
+                revision=self._preview_revision + 1,
             )
         except Exception as exc:
             self._preview_status = WorkbenchPreviewState.ERROR
@@ -1487,6 +1878,8 @@ class WorkbenchSession:
                     "fields": {},
                 }
             selection["inspector"] = inspector
+            selection["move"] = inspect_move(self.document.text, selection, computed)
+            selection["structure"] = inspect_structure(self.document.text, selection, computed)
             if kind in {"text", "shape", "picture", "table-cell", "chart"}:
                 self._inspector_context[(preview_revision, draft_revision, draft_sha256, marker)] = {
                     "computed": computed,
@@ -1528,80 +1921,39 @@ class WorkbenchSession:
             current = self._preview.selection(marker) if self._preview is not None else {}
             if current.get("status") != "mapped":
                 raise WorkbenchError("inspector_read_only", str(current.get("reason") or "The selected object is unmapped."))
-            kind = current.get("kind")
-            if kind == "text":
-                inspected = inspect_text_selection(
-                    self.document.text,
-                    current,
-                    context.get("computed"),
-                    context.get("matched_styles"),
-                )
-            elif kind == "table-cell":
-                inspected = inspect_table_selection(
-                    self.document.text,
-                    current,
-                    context.get("computed"),
-                    context.get("matched_styles"),
-                )
-            elif kind == "chart":
-                inspected = inspect_chart_selection(self.document.text, current)
-            elif kind in {"shape", "picture"}:
-                inspected = inspect_shape_picture_selection(
-                    self.document.text,
-                    current,
-                    context.get("computed"),
-                    context.get("matched_styles"),
-                )
+            intent_kind = intent.get("kind") if isinstance(intent, dict) else None
+            geometry_edit = isinstance(intent_kind, str) and intent_kind in {"move", "resize", "rotate"}
+            structure_edit = isinstance(intent_kind, str) and intent_kind in {"duplicate", "delete"}
+            if geometry_edit:
+                try:
+                    patch = (
+                        apply_move(self.document.text, current, intent, context.get("computed"))
+                        if intent_kind == "move"
+                        else apply_geometry(self.document.text, current, intent, context.get("computed"))
+                    )
+                except ValueError as exc:
+                    raise WorkbenchError("inspector_read_only", str(exc)) from exc
+            elif structure_edit:
+                try:
+                    patch = apply_structure(self.document.text, current, intent, context.get("computed"))
+                except ValueError as exc:
+                    raise WorkbenchError("inspector_read_only", str(exc)) from exc
             else:
-                inspected = {"fields": {}, "read_only_reason": "This object kind is read-only."}
-            context["inspector"] = inspected
-            if not isinstance(intent, dict):
-                raise WorkbenchError("invalid_inspector_edit", "Inspector edit must be one text or property intent.")
-            if intent.get("kind") == "text":
-                field = inspected.get("text", {})
-            elif intent.get("kind") == "chart":
-                field = inspected.get("fields", {}).get(str(intent.get("field_key", "")), {})
-            elif intent.get("kind") == "property":
-                field = inspected.get("fields", {}).get(str(intent.get("name", "")).lower(), {})
-            else:
-                field = {}
-            if not field.get("editable"):
-                reason = field.get("reason") or inspected.get("read_only_reason") or "This field is read-only."
-                raise WorkbenchError("inspector_read_only", str(reason))
+                patch = self._inspector_field_patch(current, context, intent)
+            before = self.document.text
             try:
-                if kind == "table-cell":
-                    patch = apply_table_patch(
-                        self.document.text,
-                        current,
-                        intent,
-                        context.get("matched_styles"),
-                    )
-                elif kind == "chart":
-                    patch = apply_chart_patch(self.document.text, current, intent)
-                elif kind == "text":
-                    patch = apply_text_patch(
-                        self.document.text,
-                        current,
-                        intent,
-                        context.get("matched_styles"),
-                    )
-                elif kind in {"shape", "picture"}:
-                    patch = apply_shape_picture_patch(
-                        self.document.text,
-                        current,
-                        intent,
-                        context.get("computed"),
-                        context.get("matched_styles"),
-                    )
-                else:
-                    raise ValueError("This object kind is read-only in the current Inspector slice.")
-            except ValueError as exc:
-                raise WorkbenchError("inspector_read_only", str(exc)) from exc
-            self.document.set_draft(
-                patch["text"],
-                expected_revision=draft_revision,
-                expected_sha256=draft_sha256,
-            )
+                self.document.set_draft(
+                    patch["text"],
+                    require_current_disk=True,
+                    expected_revision=draft_revision,
+                    expected_sha256=draft_sha256,
+                )
+            except Exception:
+                if self.document.text != before:
+                    self._clear_history_locked("History was cleared because an incomplete operation changed the Draft.")
+                    self.mark_preview_stale()
+                raise
+            self._record_history_change_locked(before, patch["text"], patch)
             self._preview_status = WorkbenchPreviewState.STALE
             self._inspector_context.clear()
             preview = self._render_preview_locked(patch["text"])
@@ -1619,6 +1971,80 @@ class WorkbenchSession:
                 "preview": preview,
                 "check": check,
             }
+
+    def _inspector_field_patch(self, current, context, intent):
+        kind = current.get("kind")
+        if kind == "text":
+            inspected = inspect_text_selection(
+                self.document.text,
+                current,
+                context.get("computed"),
+                context.get("matched_styles"),
+            )
+        elif kind == "table-cell":
+            inspected = inspect_table_selection(
+                self.document.text,
+                current,
+                context.get("computed"),
+                context.get("matched_styles"),
+            )
+        elif kind == "chart":
+            inspected = inspect_chart_selection(self.document.text, current)
+        elif kind in {"shape", "picture"}:
+            inspected = inspect_shape_picture_selection(
+                self.document.text,
+                current,
+                context.get("computed"),
+                context.get("matched_styles"),
+            )
+        else:
+            inspected = {"fields": {}, "read_only_reason": "This object kind is read-only."}
+        context["inspector"] = inspected
+        if not isinstance(intent, dict):
+            raise WorkbenchError("invalid_inspector_edit", "Inspector edit must be one text or property intent.")
+        if intent.get("kind") == "rich-text" and kind == "text":
+            field = {"editable": current.get("rich_text_editable", False)}
+        elif intent.get("kind") == "text":
+            field = inspected.get("text", {})
+        elif intent.get("kind") == "chart":
+            field = inspected.get("fields", {}).get(str(intent.get("field_key", "")), {})
+        elif intent.get("kind") == "property":
+            field = inspected.get("fields", {}).get(str(intent.get("name", "")).lower(), {})
+        else:
+            field = {}
+        if not field.get("editable"):
+            reason = field.get("reason") or inspected.get("read_only_reason") or "This field is read-only."
+            raise WorkbenchError("inspector_read_only", str(reason))
+        try:
+            if kind == "table-cell":
+                patch = apply_table_patch(
+                    self.document.text,
+                    current,
+                    intent,
+                    context.get("matched_styles"),
+                )
+            elif kind == "chart":
+                patch = apply_chart_patch(self.document.text, current, intent)
+            elif kind == "text":
+                patch = apply_text_patch(
+                    self.document.text,
+                    current,
+                    intent,
+                    context.get("matched_styles"),
+                )
+            elif kind in {"shape", "picture"}:
+                patch = apply_shape_picture_patch(
+                    self.document.text,
+                    current,
+                    intent,
+                    context.get("computed"),
+                    context.get("matched_styles"),
+                )
+            else:
+                raise ValueError("This object kind is read-only in the current Inspector slice.")
+        except ValueError as exc:
+            raise WorkbenchError("inspector_read_only", str(exc)) from exc
+        return patch
 
     def serve_forever(self) -> None:
         server = self._server

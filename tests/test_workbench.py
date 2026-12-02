@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import threading
 import time
 from urllib.error import HTTPError
@@ -557,9 +558,11 @@ def test_workbench_editor_exposes_check_build_and_diagnostic_state_controls(
         assert 'id="check"' in page
         assert 'id="build"' in page
         assert 'id="diagnostics"' in page
+        assert 'role="tab" data-panel="diagnostics" aria-controls="diagnostics-panel"' in page
+        assert 'id="diagnostics-panel"' in page
         assert "/api/check" in page
         assert "/api/build" in page
-        assert "navigation: unmapped" in page
+        assert 'id="tab-diagnostics"' in page
     finally:
         _stop(session, thread)
 
@@ -767,6 +770,19 @@ def test_workbench_build_revision_uses_fixed_non_overwriting_output_root(
                 ".pptx", ".evidence"
             )
             assert built["build"]["artifact_pair_complete"] is True
+
+        status, snapshot = _request(
+            startup,
+            "GET",
+            "/api/session",
+            token=startup.token,
+            session_id=startup.session_id,
+        )
+        assert status == 200
+        assert [Path(record["target_pptx"]).name for record in snapshot["document"]["build_records"]] == [
+            "author-r01.pptx",
+            "author-r02.pptx",
+        ]
     finally:
         _stop(session, thread)
 
@@ -1068,6 +1084,154 @@ def test_workbench_build_failure_surfaces_diagnostics_without_artifact_pair(
         assert failed["build"]["artifact_pair_complete"] is False
         assert failed["build"]["diagnostics"][0]["code"] == "runtime_not_ready"
         assert list(output_root.iterdir()) == []
+    finally:
+        _stop(session, thread)
+
+
+def test_workbench_build_artifact_actions_only_launch_completed_session_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "author.html"
+    source_text = (
+        "<html><head><style>.slide{width:1920px;height:1080px}</style></head>"
+        "<body><div class='slide'><p>Author</p></div></body></html>"
+    )
+    source.write_text(source_text, encoding="utf-8")
+    output_root = tmp_path / "fixed-output"
+
+    async def fake_build(input_html: str | Path, output_pptx: str | Path):
+        output_path = Path(output_pptx)
+        output_path.write_bytes(b"fake pptx")
+        output_path.with_suffix(".evidence").mkdir()
+        return result(
+            "build",
+            "VISUAL_REVIEW_REQUIRED",
+            artifacts={
+                "pptx": Artifact(output_path, _sha256_bytes(output_path.read_bytes())),
+                "evidence": Artifact(output_path.with_suffix(".evidence")),
+            },
+            data={"author_html": {"path": str(input_html), "sha256": _sha256_bytes(source.read_bytes())}},
+        )
+
+    launched: list[tuple[list[str], dict]] = []
+    exit_codes = [0, 0, 1, 0, 9, None]
+
+    class FakeProcess:
+        def __init__(self, returncode: int) -> None:
+            self.returncode = returncode
+
+        def wait(self, *, timeout: float) -> int | None:
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired("fake opener", timeout)
+            return self.returncode
+
+    monkeypatch.setattr("officecli_html_to_pptx.workbench.build_author_html", fake_build)
+    monkeypatch.setattr("officecli_html_to_pptx.workbench.sys.platform", "linux")
+    monkeypatch.setattr("officecli_html_to_pptx.workbench.shutil.which", lambda name: f"/mock/{name}")
+    def fake_popen(command: list[str], **options: object) -> FakeProcess:
+        launched.append((command, options))
+        return FakeProcess(exit_codes.pop(0))
+
+    monkeypatch.setattr("officecli_html_to_pptx.workbench.subprocess.Popen", fake_popen)
+    session, startup, thread = _start(source, tmp_path / "recovery", output_root=output_root)
+    try:
+        _, checked = _request(
+            startup,
+            "POST",
+            "/api/check",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"text": source_text},
+        )
+        assert checked["document"]["author_status"] == "AUTHOR"
+        status, built = _request(
+            startup,
+            "POST",
+            "/api/build",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={},
+        )
+        assert status == 200 and built["build"]["artifact_pair_complete"] is True
+        target = built["build"]["target_pptx"]
+        Path(target).with_suffix(".evidence").rmdir()
+
+        status, opened = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "open"},
+        )
+        assert status == 200 and opened["target_pptx"] == target and opened["mode"] == "file"
+        status, revealed = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "reveal", "target_pptx": target},
+        )
+        assert status == 200 and revealed["action"] == "reveal" and revealed["mode"] == "selected"
+        status, fallback = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "reveal", "target_pptx": target},
+        )
+        assert status == 200 and fallback["mode"] == "directory"
+        status, opener_failed = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "open", "target_pptx": target},
+        )
+        assert status == 503 and opener_failed["error"]["code"] == "build_artifact_open_failed"
+        status, still_opening = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "open", "target_pptx": target},
+        )
+        assert status == 200 and still_opening["mode"] == "file"
+        status, rejected = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "open", "target_pptx": str(tmp_path / "unrelated.pptx")},
+        )
+        assert status == 404 and rejected["error"]["code"] == "build_artifact_unavailable"
+        outside = tmp_path / "outside.pptx"
+        outside.write_bytes(b"outside")
+        Path(target).unlink()
+        Path(target).symlink_to(outside)
+        status, symlink_rejected = _request(
+            startup,
+            "POST",
+            "/api/build-artifact-action",
+            token=startup.token,
+            session_id=startup.session_id,
+            payload={"action": "open"},
+        )
+        assert status == 404 and symlink_rejected["error"]["code"] == "build_artifact_unavailable"
+        assert launched == [
+            (["/mock/xdg-open", target], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+            (["/mock/gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", f"['{Path(target).as_uri()}']", ""], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+            (["/mock/gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", f"['{Path(target).as_uri()}']", ""], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+            (["/mock/xdg-open", str(Path(target).parent)], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+            (["/mock/xdg-open", target], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+            (["/mock/xdg-open", target], {"stdin": -3, "stdout": -3, "stderr": -3, "start_new_session": True}),
+        ]
     finally:
         _stop(session, thread)
 

@@ -15,10 +15,43 @@ import pytest
 from playwright.async_api import async_playwright, expect
 
 from officecli_html_to_pptx.workbench import WorkbenchSession
+from officecli_html_to_pptx.workbench_preview import build_preview
 
 
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("presentation", [{}, {"categoryAxis": {"title": "物料"}}], ids=["no-axes", "with-axis"])
+async def test_short_chart_keeps_headers_separate_and_all_series_visible(tmp_path: Path, presentation: dict) -> None:
+    spec = {
+        "type": "column", "categories": ["标签"],
+        "series": [{"name": name, "values": [index]} for index, name in enumerate(("一", "二", "三"))],
+        "presentation": presentation,
+    }
+    html = (
+        '<section class="slide"><div data-pptx-chart style="width:380px;height:72px">'
+        '<script type="application/json" data-pptx-chart-spec>'
+        + json.dumps(spec) + '</script></div></section>'
+    )
+    preview = build_preview(html, asset_root=tmp_path, resource_base_url="/", preview_origin="http://localhost")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page()
+        await page.set_content(preview.html)
+        chart = page.locator(".workbench-chart-projection")
+        header_gap, last_row_clearance = await chart.evaluate("""svg => {
+          const rows = [...svg.querySelectorAll("text")];
+          const category = rows.find(node => node.firstChild.textContent === "标签");
+          const metadata = rows[rows.indexOf(category) - 1].getBBox();
+          const last = rows.at(-1).getBBox();
+          return [category.getBBox().y - (metadata.y + metadata.height),
+                  svg.viewBox.baseVal.height - (last.y + last.height)];
+        }""")
+        assert header_gap >= 1
+        assert last_row_clearance >= 1
+        await browser.close()
 
 
 def _start(path: Path, recovery_root: Path) -> tuple[WorkbenchSession, object, threading.Thread]:
@@ -555,7 +588,10 @@ async def test_browser_preview_has_16_by_9_rail_thumbnails_and_source_selection(
             assert await editor.evaluate("element => [element.selectionStart, element.selectionEnd]") == before_selection
 
             await page.locator("#preview-frame").content_frame.locator("p").nth(1).click()
-            await page.wait_for_function("() => document.activeElement && document.activeElement.id === 'editor'")
+            await expect(page.locator("#selection-status")).to_have_attribute("data-mapping", "mapped")
+            await expect(editor).not_to_be_focused()
+            await page.locator("#go-source").click()
+            await expect(editor).to_be_focused()
             assert await editor.input_value() == draft
             assert await page.locator("#selection-status").get_attribute("data-mapping") == "mapped"
             await browser.close()
@@ -582,13 +618,14 @@ async def test_browser_text_inspector_click_edit_diff_refresh_save_and_check(tmp
             await page.locator("#preview-frame").wait_for(state="visible")
             preview = page.locator("#preview-frame").content_frame
             await preview.locator(".slide.active .title").click(force=True)
-            await expect(page.locator("#inspector-selection")).to_contain_text("Slide 1 · text · <div>", timeout=5000)
-            assert await page.locator("#inspector-text").is_enabled()
+            await expect(page.locator("#inspector-type")).to_contain_text("文本", timeout=5000)
+            text_field = page.locator('[aria-label="text value"]')
+            assert await text_field.is_enabled()
             assert "Computed:" in (await page.locator("#inspector-text-origin").inner_text())
             assert "Source/origin:" in (await page.locator("#inspector-text-origin").inner_text())
 
-            await page.locator("#inspector-text").fill(edited_text)
-            await page.locator("#apply-text").click()
+            await text_field.fill(edited_text)
+            await page.locator("#inspector-apply").click()
             escaped = "修订后的标题 🙂 &amp; &lt;label&gt; &quot;Draft&quot;"
             await expect(page.locator("#source-diff")).to_contain_text("+" + escaped, timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=5000)
@@ -607,6 +644,59 @@ async def test_browser_text_inspector_click_edit_diff_refresh_save_and_check(tmp
             await expect(page.locator("#contract-status")).to_have_text("PASS", timeout=10000)
             assert await page.locator("#author-status").inner_text() == "AUTHOR"
             assert await page.locator("#build").is_enabled()
+            await browser.close()
+    finally:
+        session.shutdown()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_redesigned_workbench_text_and_shape_edits_reach_saved_checked_draft(tmp_path: Path) -> None:
+    original = (Path(__file__).parent / "fixtures" / "v06_03_public_corpus.html").read_text(encoding="utf-8")
+    source = tmp_path / "author.html"
+    source.write_text(original, encoding="utf-8")
+    session, startup, thread = _start(source, tmp_path / "recovery")
+    try:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            page = await browser.new_page(viewport={"width": 1440, "height": 900})
+            await page.goto(startup.url)
+            await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=10000)
+            frame = page.locator("#preview-frame").content_frame
+
+            title = frame.locator(".slide.active .slide-title")
+            await title.click()
+            await expect(page.locator("#selection-status")).to_have_attribute("data-mapping", "mapped")
+            await title.dblclick()
+            text = frame.get_by_role("textbox", name="编辑幻灯片文本")
+            await expect(text).to_be_focused()
+            await text.fill("新标题 - 本地工作流")
+            async with page.expect_response(lambda response: response.url.endswith("/api/inspector/apply")):
+                await text.press("Enter")
+            await expect(frame.locator(".slide.active .slide-title")).to_have_text("新标题 - 本地工作流")
+            assert source.read_text(encoding="utf-8") == original
+            await expect(page.locator("#tab-patch")).to_have_attribute("aria-selected", "true")
+            await expect(page.locator("#source-diff")).to_contain_text("新标题 - 本地工作流")
+
+            shape = frame.locator(".slide.active .safe-shape")
+            await shape.click()
+            fill = page.locator('input[aria-label="background-color value"]')
+            await fill.fill("#bbf7d0")
+            async with page.expect_response(lambda response: response.url.endswith("/api/inspector/apply")):
+                await page.locator("#inspector-apply").click()
+            await expect(frame.locator(".slide.active .safe-shape")).to_have_css("background-color", "rgb(187, 247, 208)")
+            assert "#bbf7d0" in await page.locator("#source-diff").inner_text()
+
+            await page.locator("#save").click()
+            await expect(page.locator("#state")).to_have_text("SAVED")
+            saved = source.read_text(encoding="utf-8")
+            assert "新标题 - 本地工作流" in saved and "#bbf7d0" in saved
+            await page.locator("#check").click()
+            await expect(page.locator("#contract-status")).to_have_text("PASS", timeout=10000)
+            await expect(page.locator("#workflow-save")).to_contain_text("已保存")
+            await expect(page.locator("#workflow-check")).to_contain_text("检查通过")
+            await expect(page.locator("#build")).to_be_enabled()
             await browser.close()
     finally:
         session.shutdown()
@@ -736,7 +826,7 @@ async def test_browser_preview_clicks_each_supported_object_kind_to_source(tmp_p
         <img id="picture" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCI+PC9zdmc+">
         <table id="table"><tr><td>Table</td></tr></table>
         <div id="shape" data-pptx-shape-geometry="roundRect">Shape</div>
-        <div id="chart" data-pptx-chart><script type="application/json" data-pptx-chart-spec>{"type":"column","categories":["A"],"series":[{"name":"Series","values":[1],"color":"#1D4ED8"}]}</script></div>
+        <div id="chart" data-pptx-chart><svg id="authored-chart"></svg><script type="application/json" data-pptx-chart-spec>{"type":"column","categories":["A"],"series":[{"name":"Series","values":[1],"color":"#1D4ED8"}]}</script></div>
         <div id="localized" data-pptx-rasterize="localized"><span>Fallback</span></div>
         </section></body></html>""",
         encoding="utf-8",
@@ -751,18 +841,24 @@ async def test_browser_preview_clicks_each_supported_object_kind_to_source(tmp_p
             await page.wait_for_timeout(300)
             preview = page.locator("#preview-frame").content_frame
             assert await preview.locator("#chart .workbench-chart-projection").count() == 1
+            assert await preview.locator("#chart > svg").count() == 1
+            assert await preview.locator("#chart script[data-pptx-chart-spec]").count() == 1
+            assert '<svg id="authored-chart">' in source.read_text(encoding="utf-8")
             assert await preview.locator("#chart .workbench-chart-projection rect").count() == 1
             for selector, kind in (
                 ("#text", "text"),
                 ("#picture", "picture"),
-                ("#table td", "table"),
-                ("#shape", "shape"),
-                ("#chart svg", "chart"),
+                ("#table td", "table-cell"),
+                ("#chart", "chart"),
                 ("#localized span", "localized-fallback"),
+                ("#shape", "shape"),
             ):
-                await preview.locator(selector).click(force=True)
-                await expect(page.locator("#selection-status")).to_contain_text(kind, timeout=5000)
-                assert await page.locator("#selection-status").get_attribute("data-mapping") == "mapped"
+                async with page.expect_response(lambda r: r.url.endswith("/api/preview/select"), timeout=5000) as response:
+                    await preview.locator(selector).click(force=True)
+                selection = (await (await response.value).json())["selection"]
+                assert selection["kind"] == kind
+                assert selection["status"] == "mapped"
+                await expect(page.locator("#selection-status")).to_have_attribute("data-mapping", "mapped")
             await browser.close()
     finally:
         session.shutdown()

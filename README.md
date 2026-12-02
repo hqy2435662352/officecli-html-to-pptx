@@ -1,6 +1,6 @@
 # officecli-html-to-pptx
 
-`officecli-html-to-pptx` 0.6.2 builds a new editable PowerPoint deck from
+`officecli-html-to-pptx` 0.6.3 builds a new editable PowerPoint deck from
 Contract-checked Author HTML and provides a source-authoritative local
 Workbench with a Visual Inspector for editing that HTML. Chromium supplies final layout measurements
 and OfficeCLI creates the native PowerPoint objects. The supported public path
@@ -22,12 +22,12 @@ content remains blocking.
 
 ## Install
 
-For a packaged V0.6.2 release, install the bundled wheel from the ZIP
-root and then install its Playwright-managed Chromium:
+To install from a source checkout, run these commands from the repository root
+and install its Playwright-managed Chromium:
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .\core\officecli_html_to_pptx-0.6.2-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
@@ -35,8 +35,8 @@ See [`DEPLOYMENT.zh-CN.md`](DEPLOYMENT.zh-CN.md) for the complete deployment,
 Codex Plugin, six-command workflow, Workbench lifecycle, evidence, and
 troubleshooting guide. It
 covers the Windows path and the Linux host requirements.
-Package-index installation is available only after the distribution has been
-published to the configured index:
+Once the wheel has been published to an approved Python package index, install
+it with:
 
 ```bash
 pip install officecli-html-to-pptx
@@ -83,7 +83,11 @@ origin, marks class-derived inline edits as local overrides, and keeps unsafe
 or ambiguous selections read-only. Text editing is limited to one simple
 leaf/run; charts retain their family/category/series structure, and their
 Preview is a semantic projection of the single inert ChartSpec rather than a
-PowerPoint pixel simulation. See `capabilities --json` for exact support and
+PowerPoint pixel simulation. Column, bar, and line charts also support editing
+both axis titles. Clear an axis title and choose **应用到草稿** (Apply to draft)
+to remove it. Use the tabs below the canvas to navigate the source, inspect
+the latest edit, read diagnostics or find a revision built in this session.
+See `capabilities --json` for exact support and
 exclusions. The command's JSON mode emits one startup envelope and keeps the
 long-running session alive until browser/API shutdown or Ctrl+C.
 
@@ -113,6 +117,70 @@ print(build_result.as_dict())
 # An agent records its completed visual review, then:
 print(finalize_build("deck.evidence").as_dict())
 ```
+
+### Local development: canvas geometry (#52 and #53)
+
+Open a copy of `tests/fixtures/v06_03_move.html` with `officecli-html-to-pptx workbench`.
+Select the title and drag, or focus it with Tab and nudge with an arrow key.
+Escape or leaving the canvas cancels a drag. Fit and the fixed zoom levels edit in
+slide CSS pixels. Move supports verified, absolutely positioned text, native Shapes
+and data-image Pictures directly on the slide; the Inspector explains read-only
+geometry. A move edits the Draft. Review the focused diff, then Save, Check and
+Build Revision. The example at 50% zoom moves 80 × 40 slide pixels for a
+40 × 20 screen-pixel drag. Its native title moves from (60, 40) to (100, 60) pt.
+Run `pytest -q tests/test_workbench_move.py` in the active development environment
+to verify this path with OfficeCLI.
+
+To try Resize and Rotate, open a copy of `tests/fixtures/v06_03_geometry.html`.
+Click the title, badge, or package picture. Drag a corner to change both dimensions,
+an edge to change one, or the round handle above the selection to rotate about its
+center. The opposite edge or corner stays in place during resize. You can also
+focus a handle and use the arrow keys. Escape cancels the current drag.
+The Inspector explains which operations are available for each object.
+Save, Check, then Build Revision to export the edits. The resulting evidence
+directory records each native object's `bounds_pt` and `properties.rotation`
+in `readback.json`. Run `pytest -q tests/test_workbench_geometry_canvas.py` to
+exercise the canvas and verify the saved presentation.
+
+### Local development: direct edits and Undo/Redo (#54)
+
+Open a copy of `tests/fixtures/v06_03_history.html` in the Workbench. Double-click
+the slide title to edit it. Enter applies the text to the Draft, Shift+Enter
+inserts a newline in the source text, and Escape or leaving the field cancels
+the edit. The element's CSS controls how the newline is displayed. In a
+paragraph with inline formatting, select characters and click **B** or **I** in the
+canvas toolbar, or use Ctrl+B and Ctrl+I (⌘ on macOS). Select the package picture
+and choose **Replace picture** to import a local image. The existing MIME and 10 MiB
+decoded-size checks apply.
+
+Select the rectangular status badge and choose **Duplicate**. The copy starts
+24 slide pixels to the right and below the original. **Delete** removes the
+selected object. The Inspector explains why an object with ambiguous ownership,
+styles, or references is read-only.
+
+**Undo** and **Redo** apply to the current session's Author HTML Draft. You can
+save, undo an edit, inspect the restored Draft, and save again when ready.
+A new edit after Undo clears Redo. The session keeps up to 32 changes.
+Large replacements can shorten that history. The latest change can still be
+undone. Run
+`pytest -q tests/test_workbench_content_canvas.py` to verify the sequence in
+the browser and read the resulting text, shape positions, and embedded image
+from a real PPTX.
+
+### Installed Visual Slide Editing acceptance (#55)
+
+Use the 0.6.3 wheel to copy its public acceptance Author HTML and local replacement
+image into a writable directory. The acceptance corpus covers fixed-coordinate
+text, Shapes and Pictures, class-based local overrides, complex text, safe and
+referenced Duplicate/Delete, merged Table selection, a native ChartSpec and a
+localized visual fallback. The Chart Preview summarizes categories, series,
+values and supported chart settings. Its authored SVG is a visual reference
+for review alongside the generated Office chart.
+
+Start with the [Product 0.6.3 acceptance guide](docs/OFFICECLI_HTML_TO_PPTX_V0.6.3_ACCEPTANCE.zh-CN.md)
+for the installed-resource copy command and complete Save, Check, Build, readback
+and visual-review workflow. See the [0.6.3 release notes](docs/OFFICECLI_HTML_TO_PPTX_V0.6.3_RELEASE_NOTES.md)
+for capabilities and runtime prerequisites.
 
 ## Author HTML
 
@@ -231,6 +299,9 @@ license and upstream history are preserved. The #49 Inspector integration
 corpus is tracked at `tests/fixtures/v06_02_inspector_corpus.html`; it covers
 text and local overrides, Shape and Picture, merged Table ownership, all five
 Chart families and allowed series counts, and explicit localized fallback.
+The Product 0.6.3 installed acceptance corpus and its deterministic picture
+replacement are tracked at `tests/fixtures/v06_03_public_corpus.html` and
+`tests/fixtures/v06_03_package-inspected.png`.
 The #44 Product 0.6.1 corpus and its conflict/recovery/security scenarios stay
 as regression assets. Product 0.5.3 remains a regression acceptance path
 rather than a second current version authority.

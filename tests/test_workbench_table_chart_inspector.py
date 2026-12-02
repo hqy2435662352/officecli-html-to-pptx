@@ -159,6 +159,10 @@ def test_chart_inspector_projects_and_edits_contract_family_and_series_counts(ch
         assert inspector["chart"]["type"] == chart_type
         assert len(inspector["chart"]["series"]) == count
         assert len(inspector["chart"]["categories"]) == 2
+        if chart_type in {"column", "bar", "line"}:
+            assert {"category_axis_title", "value_axis_title"} <= inspector["fields"].keys()
+        else:
+            assert not {"category_axis_title", "value_axis_title"} & inspector["fields"].keys()
         assert inspector["fields"]["title"]["computed"] == f"{chart_type.title()} title"
         patch = apply_chart_patch(
             html,
@@ -228,6 +232,74 @@ def test_chart_patch_edits_each_supported_field_without_changing_structure() -> 
     assert semantics["legend"] == "right"
     assert semantics["labels"] == "value"
     assert semantics["title"] == "Updated trend"
+
+
+def test_chart_axis_titles_can_be_added_updated_and_cleared() -> None:
+    spec = {
+        "type": "column",
+        "categories": ["North", "South"],
+        "series": [{"name": "Actual", "values": [12, 18], "color": "#2563EB"}],
+        "presentation": {
+            "title": "Quarterly output",
+            "legend": "bottom",
+            "labels": "value",
+            "valueAxis": {"title": "Units", "numberFormat": "integer"},
+        },
+    }
+    html = (
+        '<section class="slide"><div id="chart" data-pptx-chart>'
+        '<script type="application/json" data-pptx-chart-spec>'
+        + json.dumps(spec, separators=(",", ":"))
+        + "</script></div></section>"
+    )
+
+    for field, value in (
+        ("category_axis_title", "  Product line  "),
+        ("category_axis_title", "Literal </script> in a label"),
+        ("value_axis_title", "  Pieces  "),
+        ("category_axis_title", ""),
+        ("value_axis_title", ""),
+    ):
+        preview = _preview(html)
+        chart = next(entry for entry in preview.source_map.values() if entry["kind"] == "chart")
+        inspection = inspect_chart_selection(html, chart)
+        assert inspection["fields"][field]["editable"]
+        assert inspection["fields"][field]["intent"]["field_key"] == field
+        patch = apply_chart_patch(
+            html,
+            chart,
+            {"kind": "chart", "field": field, "field_key": field, "value": value},
+        )
+        html = patch["text"]
+        next_chart = next(entry for entry in _preview(html).source_map.values() if entry["kind"] == "chart")
+        assert inspect_chart_selection(html, next_chart)["fields"][field]["computed"] == (value.strip() or None)
+
+    preview = _preview(html)
+    chart = next(entry for entry in preview.source_map.values() if entry["kind"] == "chart")
+    inspection = inspect_chart_selection(html, chart)
+    spec_range = chart["chart_spec"]
+    final_spec = json.loads(html[spec_range["spec_start"]:spec_range["spec_end"]])
+    assert inspection["chart"]["title"] == "Quarterly output"
+    assert inspection["chart"]["categories"] == ["North", "South"]
+    assert inspection["chart"]["series"] == [{"name": "Actual", "values": [12, 18], "color": "#2563EB"}]
+    assert "categoryAxis" not in final_spec["presentation"]
+    assert final_spec["presentation"]["valueAxis"] == {"numberFormat": "integer"}
+
+
+@pytest.mark.parametrize("field", ["category_axis_title", "value_axis_title"])
+def test_part_to_whole_chart_axis_titles_are_hidden_and_rejected(field: str) -> None:
+    html = '<section class="slide">' + _chart_html("pie") + "</section>"
+    preview = _preview(html)
+    chart = next(entry for entry in preview.source_map.values() if entry["kind"] == "chart")
+    assert field not in inspect_chart_selection(html, chart)["fields"]
+    original = html
+    with pytest.raises(ValueError, match="only for column, bar, and line charts"):
+        apply_chart_patch(
+            html,
+            chart,
+            {"kind": "chart", "field": field, "field_key": field, "value": "Not applicable"},
+        )
+    assert html == original
 
 
 def _start(path: Path, recovery_root: Path):
@@ -336,11 +408,12 @@ async def test_browser_selects_merged_anchor_and_applies_cell_text_diff_save_che
             box = await anchor.bounding_box()
             assert box is not None
             await anchor.click(position={"x": min(10, box["width"] / 2), "y": max(1, box["height"] - 4)}, force=True)
-            await expect(page.locator("#inspector-selection")).to_contain_text("table-cell", timeout=5000)
+            await expect(page.locator("#inspector-type")).to_contain_text("表格单元格", timeout=5000)
             assert "anchor" not in (await page.locator("#inspector-selection").inner_text()).lower()
-            assert await page.locator("#inspector-text").is_enabled()
-            await page.locator("#inspector-text").fill("Anchor changed")
-            await page.locator("#apply-text").click()
+            text_field = page.locator('[aria-label="text value"]')
+            assert await text_field.is_enabled()
+            await text_field.fill("Anchor changed")
+            await page.locator("#inspector-apply").click()
             await expect(page.locator("#source-diff")).to_contain_text("Anchor changed", timeout=5000)
             await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=5000)
             assert source.read_text(encoding="utf-8") == html
@@ -388,11 +461,11 @@ async def test_browser_chart_family_data_edits_refresh_and_save_check(tmp_path: 
             preview = page.locator("#preview-frame").content_frame
             for chart_type in types:
                 await preview.locator(f"#chart-{chart_type} .workbench-chart-projection").click(force=True)
-                await expect(page.locator("#inspector-selection")).to_contain_text("chart", timeout=5000)
+                await expect(page.locator("#inspector-type")).to_contain_text("图表", timeout=5000)
                 category = page.get_by_label("category[1] value")
                 await expect(category).to_be_enabled(timeout=5000)
                 await category.fill(f"Updated {chart_type}")
-                await page.get_by_role("button", name="Apply category[1]").click()
+                await page.locator("#inspector-apply").click()
                 await expect(page.locator("#source-diff")).to_contain_text(f"Updated {chart_type}", timeout=5000)
                 await expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT", timeout=5000)
             await page.locator("#save").click()
@@ -409,3 +482,73 @@ async def test_browser_chart_family_data_edits_refresh_and_save_check(tmp_path: 
         session.shutdown()
         thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["toolbar", "chart"])
+async def test_preview_legibility(tmp_path: Path, case: str) -> None:
+    source = tmp_path / "deck.html"
+    source.write_bytes((Path(__file__).parent / "fixtures/v06_02_inspector_corpus.html").read_bytes())
+    session, startup, thread = _start(source, tmp_path / "recovery")
+    try:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            page = await browser.new_page(color_scheme="light", viewport={"width": 1280, "height": 720})
+            await page.goto(startup.url)
+            if case == "toolbar":
+                contrast = r"""e => {
+                  const rgba = color => {
+                    const values = color.match(/[\d.]+/g).map(Number);
+                    return [values[0], values[1], values[2], values[3] ?? 1];
+                  };
+                  const over = (foreground, background) => foreground.slice(0, 3).map(
+                    (channel, index) => channel * foreground[3] + background[index] * (1 - foreground[3])
+                  );
+                  let background = [255, 255, 255];
+                  const ancestors = [];
+                  for (let node = e.parentElement; node; node = node.parentElement) ancestors.push(node);
+                  for (const node of ancestors.reverse()) {
+                    background = over(rgba(getComputedStyle(node).backgroundColor), background);
+                  }
+                  const style = getComputedStyle(e);
+                  background = over(rgba(style.backgroundColor), background);
+                  const foreground = over(rgba(style.color), background);
+                  const luminance = rgb => {
+                    const [r,g,b] = rgb.map(channel => channel / 255)
+                      .map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+                    return .2126*r + .7152*g + .0722*b;
+                  };
+                  const values = [luminance(foreground), luminance(background)].sort((a,b) => a-b);
+                  return {ratio:(values[1]+.05)/(values[0]+.05), opacity:style.opacity,
+                          foreground, background};
+                }"""
+                for scheme in ("light", "dark"):
+                    await page.emulate_media(color_scheme=scheme)
+                    for button in ("#check", "#refresh-preview", "#save"):
+                        result = await page.locator(button).evaluate(contrast)
+                        assert result["ratio"] >= 4.5, (scheme, button, result)
+                    disabled = await page.locator("#build").evaluate(
+                        "e => e.disabled && getComputedStyle(e).opacity"
+                    )
+                    assert disabled == "1", (scheme, "disabled build opacity", disabled)
+                    result = await page.locator("#build").evaluate(contrast)
+                    assert result["ratio"] >= 4.5, (scheme, "disabled #build", result)
+                await page.locator("#check").click()
+                await expect(page.locator("#contract-status")).to_have_text("PASS", timeout=10000)
+                await expect(page.locator("#build")).to_be_enabled()
+                for scheme in ("light", "dark"):
+                    await page.emulate_media(color_scheme=scheme)
+                    result = await page.locator("#build").evaluate(contrast)
+                    assert result["opacity"] == "1", (scheme, "enabled #build opacity", result)
+                    assert result["ratio"] >= 4.5, (scheme, "enabled #build", result)
+            else:
+                await page.locator("#slide-rail button").nth(3).click()
+                chart = page.frame_locator("#preview-frame").locator("#column-one .workbench-chart-projection")
+                await expect(chart).to_be_visible()
+                sx, sy = await chart.evaluate("e => [e.getScreenCTM().a, e.getScreenCTM().d]")
+                assert sx == pytest.approx(sy, rel=0.001)
+                assert await chart.locator("text[textLength]").count() == 0
+            await browser.close()
+    finally:
+        session.shutdown()
+        thread.join(timeout=5)

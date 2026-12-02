@@ -364,6 +364,64 @@ def _patch_inline_property(text: str, event: Any, name: str, value: Any, sources
     return new_text, before, after, local_override
 
 
+def _patch_rich_text(text: str, event: Any, content: Any) -> tuple[str, str, str]:
+    if _kind_for(event) != "text" or not event.inline_text_only or event.end_start is None:
+        raise ValueError("Rich text requires a paragraph containing only inline formatting.")
+    before = text[event.end:event.end_start]
+    fragment = _SourceParser(before)
+    fragment.feed(before)
+    fragment.close()
+    fragment.finish()
+    if fragment.repaired:
+        raise ValueError("The original inline formatting could not be mapped.")
+
+    def render(nodes: Any, depth: int = 0) -> str:
+        if not isinstance(nodes, list) or depth > 64:
+            raise ValueError("Invalid inline text content.")
+        parts = []
+        for node in nodes:
+            if isinstance(node, str):
+                parts.append(escape(node))
+                continue
+            if not isinstance(node, dict) or node.keys() - {"ref", "tag", "children", "weight", "slant"}:
+                raise ValueError("Invalid inline formatting node.")
+            if "ref" in node:
+                ref = node["ref"]
+                if type(ref) is not int or not 0 <= ref < len(fragment.events) or "tag" in node:
+                    raise ValueError("Unknown source text run.")
+                origin = fragment.events[ref]
+                tag = origin.tag
+                opening = origin.raw
+                closing = before[origin.end_start:origin.end_end] if tag != "br" else ""
+            else:
+                tag = node.get("tag")
+                if tag not in ("b", "i", "span", "br"):
+                    raise ValueError("Unsupported inline formatting tag.")
+                opening, closing = f"<{tag}>", f"</{tag}>"
+            if tag == "br":
+                if node.keys() - {"ref", "tag"}:
+                    raise ValueError("A line break cannot contain formatting or text.")
+                parts.append(opening)
+                continue
+            inner = render(node.get("children"), depth + 1)
+            overrides = []
+            for key, prop in (("weight", "font-weight"), ("slant", "font-style")):
+                if key in node:
+                    value = _validate_property_value(prop, node[key])
+                    overrides.append(f"{prop}: {value}")
+            if overrides:
+                style = "; ".join(overrides)
+                if node.get("tag") == "span":
+                    opening = f'<span style="{style}">'
+                else:
+                    inner = f'<span style="{style}">{inner}</span>'
+            parts.extend((opening, inner, closing))
+        return "".join(parts)
+
+    after = render(content)
+    return text[:event.end] + after + text[event.end_start:], before, after
+
+
 def apply_text_patch(
     text: str,
     selection: Mapping[str, Any],
@@ -373,12 +431,15 @@ def apply_text_patch(
     event, repaired = _event_for(text, selection)
     if repaired or event is None or selection.get("status") != "mapped":
         raise ValueError("The selected Preview object has no current safe text source mapping.")
-    if not _simple_text_leaf(text, event):
-        raise ValueError("A single simple text leaf/run is required.")
     if not isinstance(intent, dict):
         raise ValueError("Inspector edit must be one text or property intent.")
 
-    if intent.get("kind") == "text":
+    if intent.get("kind") == "rich-text":
+        patched, before, after = _patch_rich_text(text, event, intent.get("content"))
+        label, local_override = "rich text", False
+    elif not _simple_text_leaf(text, event):
+        raise ValueError("A single simple text leaf/run is required.")
+    elif intent.get("kind") == "text":
         patched, before, after = _patch_leaf_text(text, event, intent.get("value"))
         label = "text node"
         local_override = False

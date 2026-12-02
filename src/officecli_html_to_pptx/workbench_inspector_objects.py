@@ -8,7 +8,12 @@ import math
 import re
 from typing import Any, Mapping
 
-from ._internal.charts import ChartSpec, ChartSpecError, parse_chart_spec
+from ._internal.charts import (
+    CATEGORY_CHART_TYPES,
+    ChartSpec,
+    ChartSpecError,
+    parse_chart_spec,
+)
 from .contract import TableTopologyError, build_logical_table_grid
 from .workbench_inspector import (
     _event_for,
@@ -410,6 +415,21 @@ def inspect_chart_selection(
         "legend": _chart_field(spec.legend, presentation.get("legend", "none"), "ChartSpec.presentation.legend", {"kind": "chart", "field": "legend"}, allowed_values=sorted(_LEGEND_POSITIONS)),
         "labels": _chart_field(spec.data_labels, presentation.get("labels", "none"), "ChartSpec.presentation.labels", {"kind": "chart", "field": "labels"}, allowed_values=sorted(_LABEL_MODES if spec.chart_type in {"pie", "doughnut"} else {"none", "value"})),
     }
+    if spec.chart_type in CATEGORY_CHART_TYPES:
+        category_axis = presentation.get("categoryAxis", {})
+        value_axis = presentation.get("valueAxis", {})
+        fields["category_axis_title"] = _chart_field(
+            spec.category_axis_title,
+            category_axis.get("title"),
+            "ChartSpec.presentation.categoryAxis.title",
+            {"kind": "chart", "field": "category_axis_title"},
+        )
+        fields["value_axis_title"] = _chart_field(
+            spec.value_axis_title,
+            value_axis.get("title"),
+            "ChartSpec.presentation.valueAxis.title",
+            {"kind": "chart", "field": "value_axis_title"},
+        )
     for category_index, category in enumerate(spec.categories):
         fields[f"category[{category_index + 1}]"] = _chart_field(
             category,
@@ -478,6 +498,22 @@ def _chart_edit(root: dict[str, Any], spec: ChartSpec, intent: Mapping[str, Any]
         if value not in _LABEL_MODES:
             raise ValueError("Labels must be none, value, or percent.")
         presentation["labels"] = value
+    elif field in {"category_axis_title", "value_axis_title"}:
+        if spec.chart_type not in CATEGORY_CHART_TYPES:
+            raise ValueError("Axis titles are supported only for column, bar, and line charts.")
+        value = intent.get("value")
+        if not isinstance(value, str):
+            raise ValueError("Axis title must be text. Leave it empty to clear the title.")
+        axis_name = "categoryAxis" if field == "category_axis_title" else "valueAxis"
+        title = value.strip()
+        if title:
+            _presentation_for_edit(root).setdefault(axis_name, {})["title"] = title
+        else:
+            presentation = root.get("presentation", {})
+            axis = presentation.get(axis_name, {})
+            axis.pop("title", None)
+            if not axis:
+                presentation.pop(axis_name, None)
     elif field == "category":
         index, value = intent.get("index"), intent.get("value")
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(root["categories"]):
@@ -516,7 +552,7 @@ def _chart_edit(root: dict[str, Any], spec: ChartSpec, intent: Mapping[str, Any]
                 raise ValueError("Chart value must be one finite JSON number.")
             series["values"][index] = int(number) if number.is_integer() else number
     else:
-        raise ValueError("Chart Inspector supports title, categories, series fields, legend, and labels only.")
+        raise ValueError("Chart Inspector supports title, categories, series fields, axis titles, legend, and labels only.")
 
 
 def _presentation_for_edit(root: dict[str, Any]) -> dict[str, Any]:
@@ -537,6 +573,8 @@ def apply_chart_patch(text: str, selection: Mapping[str, Any], intent: Any) -> d
     original_series_count = len(spec.series)
     _chart_edit(root, spec, intent)
     after_json = json.dumps(root, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    # The JSON lives inside an HTML script element, including user-edited labels.
+    after_json = after_json.replace("<", "\\u003c")
     validated = parse_chart_spec(after_json, source_object="selected chart")
     if (
         validated.chart_type != original_type

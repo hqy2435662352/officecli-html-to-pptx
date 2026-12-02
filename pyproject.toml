@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "officecli-html-to-pptx"
-version = "0.6.2"
+version = "0.6.3"
 description = "Build new editable PowerPoint decks from Contract-checked Author HTML through OfficeCLI."
 readme = "README.md"
 license = "MIT"
@@ -28,6 +28,8 @@ classifiers = [
 dependencies = [
     "playwright==1.62.0",
     "lxml>=5.0.0",
+    "tinycss2>=1.4,<2",
+    "cssselect2>=0.8,<1",
     "Pillow>=10.0.0",
     "PyMuPDF>=1.24.0",
 ]
@@ -43,6 +45,10 @@ officecli-html-to-pptx = "officecli_html_to_pptx.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/officecli_html_to_pptx"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"tests/fixtures/v06_03_public_corpus.html" = "officecli_html_to_pptx/assets/v0_6_3/public_corpus.html"
+"tests/fixtures/v06_03_package-inspected.png" = "officecli_html_to_pptx/assets/v0_6_3/package-inspected.png"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
