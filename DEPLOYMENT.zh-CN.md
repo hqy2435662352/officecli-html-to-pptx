@@ -10,8 +10,76 @@
 - `.agents/plugins/marketplace.json`：本地 Plugin marketplace 清单；
 - 本部署与使用指南、README 和 MIT License。
 
-ZIP 不内嵌 Python、Node.js、OfficeCLI、Chromium 或 Python 第三方依赖。
+上述 Core/Plugin ZIP 不内嵌 Python、Node.js、OfficeCLI、Chromium 或 Python 第三方依赖。
 部署机器需要能够从获准的软件源安装这些依赖。
+
+## 浏览器工作台的离线桌面分发
+
+页幕 Yemu 用于编辑 HTML 幻灯片，导出可编辑的 PPTX。Ubuntu Desktop 26.04 AMD64 试用包使用 HTML/CSS/JavaScript 工作台和 Python/OfficeCLI 导出引擎，升级时复用原有菜单标识和草稿目录。[架构决策](docs/adr/0041-distribute-the-existing-browser-workbench.md)
+
+### 打开软件与样稿
+
+1. 将 `Yemu-0.6.3-pilot.12-ubuntu26.04-amd64.tar.gz` 解压到个人目录中打算长期保留的位置。双击文件夹里的 **Yemu** 即可注册 **页幕 · HTML → PPTX** 的菜单入口。直接启动会尝试打开上一次成功打开的本地 HTML。首次使用或原文件已移动、已删除、暂时无法打开时，系统会显示文件选择器。在窗口内按 **Ctrl+O**，或右键应用图标选择「打开其他 HTML…」，可在新窗口打开另一份稿件。升级时解压新版并双击一次，或运行新版的 `Yemu --register`。菜单和收藏通过当前账号的 `$XDG_DATA_HOME/officecli-slides/current` 链接启动应用并读取图标（默认位于 `~/.local/share/`）。移动整个程序目录后，再从新位置双击一次即可更新入口。
+2. 将整个 `examples` 文件夹复制到自己的文档目录，打开其中的 **三页样稿.html**，同目录的 PNG 是样稿素材。在画布中改稿，点「保存 HTML」「检查」，然后点「导出 PPTX」。
+3. 每次成功构建会在原稿旁的隐藏目录 `.officecli-workbench` 内写入新版本，例如 `三页样稿-r01.pptx`。在工作台中点击定位图标可打开文件管理器。相邻的同名 `.evidence/comparisons/` 目录包含逐页对比图。直接打开 PPTX 使用系统已关联的演示软件。
+4. 待恢复的草稿存放在当前账号的 `$XDG_STATE_HOME/officecli-slides/recovery/`，默认在 `~/.local/state/` 下。重新打开同一原稿后可选择“恢复草稿”。保存后才会写回原稿。
+5. 在 `0.6.3-pilot.4` 中，拖动页面栏右边、对象属性栏左边或底部标签栏上方的分隔线可调整相应面板。双击分隔线恢复该处默认值，键盘用户可用方向键微调、用 Enter 恢复。尺寸保存在当前账号的 `$XDG_STATE_HOME/officecli-slides/layout/` 中，其他稿件也会沿用。在小屏单列布局中，底部标签面板仍可上下调整。
+
+从 Dock 右键关闭有未保存修改的稿件时，页幕会将窗口带到前台，供你选择「保存并关闭」「不保存并关闭」或「继续编辑」。已保存的稿件可直接关闭。
+
+点击画布上方的「页面背景」可以给当前页选择纯色，或调整双色线性渐变的起始色、结束色和角度。这类渐变会导出为 PowerPoint 原生页面背景。遇到径向、多色标或带透明度的渐变，点击检查结果中的「修改第 N 页背景」，选择替代背景，再点击「应用背景」。
+
+双击画布上的文本框，选中文字后点 **B** 或 **I** 即可把格式应用到草稿。继续点另一种格式可叠加到同一选区。输入文字后点框外、按 Enter 或点「完成」都能结束编辑。Esc 取消尚未提交的输入，已应用的格式可以逐步撤销。点「保存 HTML」后才写回原稿。
+
+从 `0.6.3-pilot.5` 起，桌面窗口成功打开后会把原稿路径记在当前账号的 `$XDG_STATE_HOME/officecli-slides/last-document`。取消选稿或打开失败会保留上一条记录。升级后首次启动时，若尚无这条记录，页幕会尝试使用旧版在 GTK 文件选择器中留下的最近一次选稿。
+
+### 首包中的运行时
+
+- **显示窗口**使用标准 Ubuntu Desktop 随系统提供的 GTK 3、WebKitGTK 4.1 及其 Python GObject 绑定。用户无需自行配置解释器。桌面默认 AppArmor 策略会阻止用户目录内的 Chromium 创建交互窗口，试用版使用打开沙箱的 WebKitGTK 显示同一份编辑器。[窗口与文件选择器](packaging/ubuntu/window.py)
+- **转换与截图**使用包内的 CPython 3.12.16、Node 22.23.5、OfficeCLI 1.0.151、Playwright 1.62.0、开源 Chromium 151.0.7922.0（快照 1654422）和 Noto Sans CJK 常规、粗体字。桌面引擎核对 Chromium 可执行文件摘要，OfficeCLI 截图只检索包内工具。常规 CLI 继续使用 Playwright 修订 1234。独立的 LibreOffice/PDF 转 PNG 辅助函数可通过 Python 可选依赖 `officecli-html-to-pptx[compare]` 安装 PyMuPDF。[运行时检查](src/officecli_html_to_pptx/runtime.py) · [来源与 SHA-256](packaging/ubuntu/inputs.json)
+- **构建机**使用 Linux x86_64、Python 3.11+、uv、C 编译器、curl、tar、unzip、zstd 和 dpkg-deb，以及 Chromium 的系统依赖。在项目根目录执行以下命令。首次构建从上游准备锁定的输入，构建结果写入 `dist/desktop/`。压缩包内的 `notices/` 包含组件声明和输入清单。[装配脚本](packaging/ubuntu/build.py)
+
+```bash
+python3 packaging/ubuntu/build.py
+(cd dist/desktop && sha256sum -c ./*.sha256)
+```
+
+### GitHub Actions 与安装包
+
+| 顺序 | 目标 | 原生 runner | 建议试用产物与验收重点 |
+| --- | --- | --- | --- |
+| 1 | Ubuntu Desktop 26.04 AMD64 | `ubuntu-26.04` | `.tar.gz` 应用目录，附可从文件管理器启动的用户级安装入口，注册到用户应用菜单。在干净桌面验证中文字体与图形库。 |
+| 2 | macOS Apple Silicon | `macos-15`（ARM64） | `.app` 装入 `.dmg`。使用 AppKit 和系统 WebKit。试用包附带原生导出引擎，使用本地签名。 |
+| 3 | Linux ARM64 | `ubuntu-26.04-arm` | ARM64 `.tar.gz`，在原生 ARM64 Ubuntu 桌面验证浏览器、Python 扩展、OfficeCLI 与中文输出。 |
+| 4 | Windows x64 | `windows-2025` | 用户级离线安装 `.exe`，提供开始菜单入口。在 Windows 客户端普通账号上验证中文路径、缩放、文件打开和成品定位。 |
+
+这些 runner 标签对应当前 GitHub 提供的架构。Windows Server runner 和 Linux CI 镜像用于装配和冒烟，每份发布件还需在承诺支持的目标桌面验收。[GitHub runner 清单](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) · [项目的平台准入标准](docs/adr/0031-admit-linux-as-a-validated-build-platform.md) · [Apple 分发说明](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+
+工作流支持手动触发 Ubuntu AMD64 构建，解包后运行实际窗口内的两次导出和草稿恢复检查。只有私有仓库的运行会上传试用压缩包，保留七天。此次交付通过本地文件完成。将来发布公开桌面版本前，应先让现有 PyPI 工作流排除桌面标签。[桌面工作流](.github/workflows/desktop-pilot.yml) · [现有 PyPI 工作流](.github/workflows/publish.yml)
+
+### macOS Apple 芯片试用包
+
+双击 `Yemu-0.6.3-pilot.1-macos-arm64.dmg`，把 `Yemu.app` 拖到“应用程序”，并把“样稿”文件夹复制到“文稿”等可写目录。第一次启动时选择 HTML，之后会尝试重开上次的稿件。按 ⌘O 可以打开其他稿件。工作台的「保存 HTML」「检查」和「导出 PPTX」与 Ubuntu 版相同。成品和对比图在原稿旁的 `.officecli-workbench` 目录，可从导出记录在访达中定位。
+
+应用要求 macOS 15 或更高版本和 Apple 芯片。它随包提供 ARM64 版 OfficeCLI、Python、Node 和开源 Chromium，中文使用系统字体。macOS 桌面包有独立的运行环境检查，独立安装的命令行工具仍沿用原平台范围。应用使用 ad-hoc 签名，小范围试用时若系统拦截，请先核对 SHA-256 和来源，再通过系统设置里的「隐私与安全性」确认打开。公开分发还需 Developer ID 签名和 Apple 公证。
+
+在 Apple Silicon Mac 上运行 `python3.12 packaging/macos/build.py` 生成磁盘映像。运行 `python3.12 packaging/macos/smoke.py <DMG 路径> <新的验收目录>` 挂载磁盘映像并验证打包后的应用。在私有构建仓库手动运行工作流时，安装包和验收文件分别保留七天。[打包脚本](packaging/macos/build.py) · [macOS 工作流](.github/workflows/macos-pilot.yml)
+
+2026-12-04，`pilot.1` 在 macOS 15.8.2 ARM64 上完成试用验收。从 DMG 复制出的应用可通过访达打开和重开稿件。在禁止外网的条件下，测试通过画布选中样稿图表，在属性面板修改纵轴标题，保存 HTML 并先后导出两版三页 PPTX。两版均保留合并单元格、原生图表与系列数据，且可在访达定位成品。样稿第 2 页导出后的柱形绘图区比 HTML 参考图高，逐页对比图可用于正式复核。[样稿及已有图表复核记录](tests/fixtures/v06_03_public_corpus.acceptance.md)
+
+### 首包验收
+
+2026-12-03 在新的 Canonical Ubuntu Desktop 26.04.1 AMD64 虚拟机上验证了 `0.6.3-pilot.1`。虚拟机启动时只有回环接口，UID 1000 的用户从只读共享盘拷入整包，解压在包含中文和空格的目录。首次通过图形文件选择器打开三页 HTML，再从应用菜单打开稿件。环境检查通过，中文字体匹配包内的 Noto Sans CJK。构建、恢复草稿和定位文件均未安装额外软件。虚拟机使用系统文件管理器定位 PPTX，成品用独立 Open XML 读回验证。本机的文件关联成功调起 LibreOffice Impress 打开第二版，两版都通过 Impress 渲染为三页并读回中文标题。[端到端验证脚本](packaging/ubuntu/smoke.py)
+
+两次导出各有三页和三张对比图。编辑器将图表数值轴标题从“数量”保存为“抽检数量（件）”，第二次导出保留了第一份文件。两版的幻灯片 XML（解析关系 ID 后）、图表 XML 和内嵌图片均与原工作台对应基线一致。以每个像素的亮度差大于 8/255 计，干净镜像上的第 1、2 页分别有约 0.18%、0.08% 的像素不同，第 3 页逐像素一致。正式逐页复核仍按原工作流进行。[三页样稿](tests/fixtures/v06_03_public_corpus.acceptance.md)
+
+首包 `0.6.3-pilot.1` 约 454 MiB，同机两次装配得到相同的 SHA-256：`420b62876075c80ccec19d7d4afd10afd1a7f29c0be2be2705d1728bd644e8f3`。本地交付目录 `dist/desktop/验收/` 包含两份 PPTX、两套证据、桌面截图及像素比较结果。
+
+`0.6.3-pilot.2` 的启动文件注册为 **页幕 Yemu**。当时在 Ubuntu 本机验证了启动文件替换、中文和空格路径下的窗口启动，以及同一份三页稿的两次导出和草稿恢复。
+
+`0.6.3-pilot.3` 的菜单项为 **页幕 · HTML → PPTX**。幕面中央的 `</>` 表示 HTML 源稿，窗口中的「保存 HTML」与「导出 PPTX」标明两种文件操作。此包的校验文件与压缩包同名，扩展名为 `.sha256`。[图标原稿与尺寸预览](branding/README.zh-CN.md)
+
+从旧试用版升级时，需在原登录会话的「显示应用」网格中核对名称和图标。本机 GNOME 50.1 曾在启动文件更新后继续显示「OfficeCLI 幻灯片」。临时移出该应用的启动文件，等网格移除旧条目后再原样放回，当前会话即读回「页幕 · HTML → PPTX」。桌面的图标加载器也成功读取了新版 `</>` 图标。
 
 ## 环境要求
 

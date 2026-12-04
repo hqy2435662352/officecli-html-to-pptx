@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+import cssselect2
+import tinycss2
 from lxml import html as _lxml_html
 
 from ._internal.charts import (
@@ -24,6 +26,7 @@ from ._internal.charts import (
     parse_chart_spec,
 )
 from ._internal.localized_evidence import localized_fallback_surface
+from ._internal.slide_background import css_value, linear_background, opaque_hex
 from ._internal.localized_capture import (
     localized_source_path,
     validate_localized_document,
@@ -779,6 +782,7 @@ def author_capability_manifest() -> dict[str, Any]:
         "version": CONTRACT_VERSION,
         "profile": "author",
         "object_kinds": sorted(SUPPORTED_OBJECT_KINDS),
+        "slide_backgrounds": {"solid": True, "linear_gradient": "two opaque colors at 0% and 100%"},
         "css_properties": {
             name: CSS_PROPERTY_CLASSIFICATIONS[name]
             for name in sorted(CSS_PROPERTY_CLASSIFICATIONS)
@@ -854,6 +858,9 @@ class ContractDiagnostic:
     message: str
     source_object: str | None = None
     blocking: bool = True
+    # Used by the editor to locate the declaration without parsing the CLI message.
+    css_property: str | None = None
+    css_value: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -999,17 +1006,18 @@ def _officehtml_picture_source(element: Any) -> str | None:
     return None
 
 
+def _stylesheet_blocks(document: Any):
+    for sheet in document.xpath("//style"):
+        for block in _CSS_BLOCK_RE.finditer(sheet.text or ""):
+            yield sheet, block, _CSS_DECL_RE.finditer(block["body"])
+
+
 def _stylesheet_rules(document: Any) -> list[tuple[str, dict[str, str]]]:
-    rules: list[tuple[str, dict[str, str]]] = []
-    for style in document.xpath("//style"):
-        for match in _CSS_BLOCK_RE.finditer(style.text or ""):
-            selectors = match.group("selectors").strip()
-            declarations = {
-                item.group("name").strip().lower(): item.group("value").strip()
-                for item in _CSS_DECL_RE.finditer(match.group("body"))
-            }
-            if declarations:
-                rules.append((selectors, declarations))
+    rules = []
+    for _, block, properties in _stylesheet_blocks(document):
+        declarations = {item["name"].lower(): item["value"].strip() for item in properties}
+        if declarations:
+            rules.append((block["selectors"].strip(), declarations))
     return rules
 
 
@@ -1076,6 +1084,58 @@ def _selector_matches_element(element: Any, selector: str) -> bool:
 
 def _is_slide_element(element: Any) -> bool:
     return "slide" in _class_tokens(element)
+
+
+def _gradient_rule_targets(document, selector, value):
+    """Resolve painted targets for a static gradient, after local page overrides."""
+    selector = tinycss2.serialize(tinycss2.parse_component_value_list(selector, skip_comments=True)).strip()
+    # A hover state or a generated pseudo-element cannot be mapped to an authored page background.
+    structural = {"is", "where", "not", "first-child", "last-child", "only-child", "nth-child", "nth-last-child",
+                  "first-of-type", "last-of-type", "only-of-type", "nth-of-type", "nth-last-of-type", "root"}
+    if "::" in selector or any(name.lower() not in structural for name in re.findall(r":([\w-]+)", selector)):
+        return None
+    try:
+        compiled = cssselect2.compile_selector_list(selector)
+        dom = document.getroottree().getroot()
+        if re.search(r"\bactive\b", selector, re.I):
+            # The preview and exporter activate each slide in turn.
+            slides = [(el, el.get("class")) for el in dom.iter() if _is_slide_element(el)]
+            matches = []
+            try:
+                for el, classes in slides:
+                    el.set("class", " ".join(token for token in classes.split() if token != "active"))
+                for slide, _ in slides:
+                    base = slide.get("class")
+                    slide.set("class", base + " active")
+                    root = cssselect2.ElementWrapper.from_html_root(dom)
+                    matches.extend(m for m in root.query_all(*compiled)
+                                   if m.etree_element is slide or slide in m.etree_element.iterancestors())
+                    slide.set("class", base)
+            finally:
+                for el, classes in slides:
+                    el.set("class", classes)
+        else:
+            matches = cssselect2.ElementWrapper.from_html_root(dom).query_all(*compiled)
+    except (ValueError, TypeError, SyntaxError, NotImplementedError):
+        return None
+    targets = []
+    sheet_important = css_value(value) != value.strip()
+    for match in matches:
+        node = match.etree_element
+        if _localized_fallback_ancestor(node) is not None or not _is_visible_author_element(node, document):
+            continue
+        if _is_slide_element(node):
+            overrides = [d for d in tinycss2.parse_declaration_list(node.get("style", ""))
+                         if d.type == "declaration" and d.lower_name in {"background", "background-image", "all"}
+                         and (d.important or not sheet_important)]
+            if overrides:
+                winner = max(reversed(overrides), key=lambda d: d.important)
+                replacement = tinycss2.serialize(winner.value).strip()
+                if winner.lower_name != "all" and (replacement.lower() == "none" or linear_background(replacement)
+                        or (winner.lower_name == "background" and opaque_hex(replacement))):
+                    continue
+        targets.append(node)
+    return targets
 
 
 def _stylesheet_hides_element(document: Any, element: Any) -> bool:
@@ -1547,7 +1607,7 @@ def _css_classification(
     allow_data_image_background: bool = False,
 ) -> str:
     normalized_name = property_name.strip().lower()
-    normalized_value = value.strip().lower()
+    normalized_value = css_value(value).lower()
     if normalized_name.startswith("--"):
         return "measurement-only"
     if normalized_name in {"background", "background-image"}:
@@ -1582,11 +1642,12 @@ def _record_css_classification(
     *,
     preview_only: bool = False,
     allow_data_image_background: bool = False,
+    gradient_classification: str | None = None,
 ) -> str:
     classification = (
         "preview-only"
         if preview_only
-        else _css_classification(
+        else gradient_classification or _css_classification(
             property_name,
             value,
             allow_data_image_background=allow_data_image_background,
@@ -1613,6 +1674,11 @@ def _check_css_value(
     *,
     classification: str | None = None,
 ) -> None:
+    def issue(code: str, message: str) -> None:
+        findings.append(ContractDiagnostic(
+            profile, "error", code, message, source_object, css_property=property_name, css_value=value,
+        ))
+
     normalized = value.strip().lower()
     classification = classification or _css_classification(property_name, value)
     if property_name == LINE_HEIGHT_PROPERTY:
@@ -1624,12 +1690,9 @@ def _check_css_value(
             # missing unit to px for the general geometry grammar, so inspect
             # the source spelling separately here.
             if not re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)", raw) or float(raw) <= 0:
-                _emit(
-                    findings,
-                    profile,
+                issue(
                     "unsupported_line_height",
                     "line-height must be a positive unitless number or positive px value.",
-                    source_object,
                 )
         return
     if property_name.startswith("margin"):
@@ -1645,31 +1708,22 @@ def _check_css_value(
             invalid = True
             break
         if invalid:
-            _emit(
-                findings,
-                profile,
+            issue(
                 "unsupported_paragraph_margin",
                 "paragraph margins must be unitless zero or non-negative px values.",
-                source_object,
             )
         return
     if property_name == "text-decoration":
         if normalized not in {"none", "underline"}:
-            _emit(
-                findings,
-                profile,
+            issue(
                 "unsupported_text_decoration",
                 "text-decoration must be exactly none or underline.",
-                source_object,
             )
         return
     if property_name == "direction" and normalized not in {"ltr", "rtl", "initial"}:
-        _emit(
-            findings,
-            profile,
+        issue(
             "unsupported_text_direction",
             "direction must be ltr, rtl, or initial.",
-            source_object,
         )
         return
     if property_name == "text-align" and normalized not in {
@@ -1678,30 +1732,21 @@ def _check_css_value(
         "end",
         "initial",
     }:
-        _emit(
-            findings,
-            profile,
+        issue(
             "unsupported_text_alignment",
             "text-align must be left, center, right, justify, start, end, or initial.",
-            source_object,
         )
         return
     if classification == "unsupported" and normalized not in {"none", "initial"}:
-        _emit(
-            findings,
-            profile,
+        issue(
             "unsupported_visible_css",
             f"{property_name} is not supported by the OfficeCLI contract: {value!r}.",
-            source_object,
         )
         return
     if property_name == "writing-mode" and normalized not in {"horizontal-tb", "initial"}:
-        _emit(
-            findings,
-            profile,
+        issue(
             "unsupported_visible_css",
             "vertical writing modes are outside OfficeCLI Contract 1.3.",
-            source_object,
         )
 
 
@@ -1943,6 +1988,14 @@ def _check_author(
                     )
             continue
         for property_name, value in declarations.items():
+            gradient_cls = None
+            targets = None
+            if property_name in {"background", "background-image"} and "gradient(" in value.lower():
+                targets = _gradient_rule_targets(document, selector, value)
+                if targets == []:
+                    gradient_cls = "measurement-only"
+                elif targets and all(_is_slide_element(node) for node in targets) and linear_background(css_value(value)):
+                    gradient_cls = "rendered"
             classification = _record_css_classification(
                 classifications,
                 "author",
@@ -1950,10 +2003,11 @@ def _check_author(
                 value,
                 source,
                 preview_only=preview_only,
+                gradient_classification=gradient_cls,
             )
-            if preview_only or not _stylesheet_rule_has_visible_author_match(
+            if preview_only or not (targets or _stylesheet_rule_has_visible_author_match(
                 document, selector, declarations
-            ):
+            )):
                 continue
             if _EXTERNAL_URL_RE.search(value) and not value.strip().lower().startswith("data:"):
                 _emit(
@@ -1995,6 +2049,8 @@ def _check_author(
                 value,
                 source,
                 preview_only=author_ignored,
+                gradient_classification="rendered" if _is_slide_element(element)
+                and property_name in {"background", "background-image"} and linear_background(css_value(value)) else None,
             )
             if ignored:
                 continue

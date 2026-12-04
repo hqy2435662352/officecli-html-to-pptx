@@ -1,4 +1,4 @@
-"""Verify and patch one object's fixed, source-authored geometry."""
+"""Verify and patch a selected object's position, size or rotation in the source HTML."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ _TRANSFORMS = {"transform", "scale", "rotate", "translate", "zoom", "perspective
 _TRANSFORM_EFFECTS = _TRANSFORMS | {"transform-origin"}
 _CONSTRAINTS = {"right", "bottom", "min-width", "max-width", "min-height", "max-height",
                 "direction", "writing-mode", "inline-size", "block-size", "position-anchor"}
+_SIZE_PROPERTIES = {"width", "height", "min-width", "max-width", "min-height", "max-height",
+                    "inline-size", "block-size"}
 _PIXEL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)px", re.I)
 _ROTATE = re.compile(r"rotate\(\s*(-?(?:\d+(?:\.\d*)?|\.\d+))deg\s*\)", re.I)
 _CENTER_ORIGINS = {"center", "center center", "50%", "50% 50%", "center 50%", "50% center"}
@@ -34,11 +36,13 @@ def _finite_number(value):
         return False
 
 
-def _declarations(content):
+def _declarations(content, *, offsets_only=False):
     for declaration in tinycss2.parse_blocks_contents(content, skip_comments=True, skip_whitespace=True):
         if declaration.type != "declaration":
             raise ValueError("Nested or ambiguous CSS needs a source edit.")
         name = declaration.lower_name
+        if offsets_only and name in _SIZE_PROPERTIES:
+            continue
         if (name in _GEOMETRY | _CONSTRAINTS | _TRANSFORM_EFFECTS
                 or name.startswith(("inset", "animation", "transition", "offset-"))):
             yield name, tinycss2.serialize(declaration.value).strip(), declaration.important
@@ -54,7 +58,7 @@ def _computed_pixel(styles, name):
     return number
 
 
-def _authored_geometry(text, event, *, computed=None):
+def _geometry_styles(text, event, *, offsets_only):
     marker = "data-workbench-geometry-probe"
     insert = event.start + 1 + len(event.tag)
     doc = html.document_fromstring(text[:insert] + " " + marker + '=""' + text[insert:])
@@ -63,7 +67,12 @@ def _authored_geometry(text, event, *, computed=None):
         raise ValueError("The source range has ambiguous ownership.")
     element = nodes[0]
     del element.attrib[marker]
-    if element.getparent() is None or "slide" not in (element.getparent().get("class") or "").split():
+    if offsets_only:
+        if not any("slide" in (parent.get("class") or "").split() for parent in element.iterancestors()):
+            raise ValueError("只能移动幻灯片内的文本框。")
+        if any(parent.tag in {"ul", "ol"} for parent in element.iterancestors()):
+            raise ValueError("这个列表会导出为一个文本框，条目无法单独移动。")
+    elif element.getparent() is None or "slide" not in (element.getparent().get("class") or "").split():
         raise ValueError("Geometry edits support objects directly on the slide.")
     if any("stylesheet" in link.get("rel", "").lower().split() for link in doc.iter("link")):
         raise ValueError("External stylesheet geometry cannot be verified.")
@@ -95,6 +104,8 @@ def _authored_geometry(text, event, *, computed=None):
                 else:
                     candidates.setdefault(name, set()).add(value)
                 continue
+            if offsets_only and name in {"right", "bottom"} and value.strip().lower() == "auto":
+                continue
             if name not in _GEOMETRY:
                 raise ValueError(f"Cannot safely edit with {name}: {value}.")
             if inline:
@@ -111,7 +122,7 @@ def _authored_geometry(text, event, *, computed=None):
             selector = tinycss2.serialize(rule.prelude).strip()
             if re.search(r"\[\s*style\b", selector, re.I):
                 raise ValueError("An inline override could change a style-dependent selector.")
-            declarations = list(_declarations(rule.content))
+            declarations = list(_declarations(rule.content, offsets_only=offsets_only))
             if not declarations:
                 continue
             if ":" in selector or sheet.get("media"):
@@ -124,9 +135,43 @@ def _authored_geometry(text, event, *, computed=None):
                 if any(selector.test(node) for selector in selectors):
                     collect(declarations, ancestor=node is not target)
     for node in target.ancestors:
-        collect(_declarations(node.etree_element.get("style", "")), ancestor=True)
-    collect(_declarations(element.get("style", "")), inline=True)
+        collect(_declarations(node.etree_element.get("style", ""), offsets_only=offsets_only), ancestor=True)
+    collect(_declarations(element.get("style", ""), offsets_only=offsets_only), inline=True)
+    return candidates
 
+
+def _text_offsets(candidates, styles):
+    position = styles["position"]
+    authored = {value.lower() for value in candidates.get("position", {"static"})}
+    if position == "static":
+        authored = {"static" if value in {"initial", "unset"} else value for value in authored}
+    if authored != {position}:
+        raise ValueError("源码和画布中的文本定位方式不一致。")
+    if candidates.get("transform", {"none"}) - {"none", "initial"}:
+        raise ValueError("这个文本框的变换无法按画布坐标移动。")
+
+    offsets = {"position": position}
+    for name in ("left", "top"):
+        values = candidates.get(name, {"auto"})
+        value = next(iter(values)).lower() if len(values) == 1 else ""
+        if value in {"auto", "initial", "unset"} and position != "absolute":
+            offset = 0.0
+        elif value == "0" or _PIXEL.fullmatch(value):
+            offset = float(value.removesuffix("px"))
+        else:
+            raise ValueError("文本框的位置需要能从源码确定为像素偏移。")
+        if position == "static" and offset != 0:
+            raise ValueError("启用相对定位会同时改变源码中已有的偏移。")
+        rendered = styles.get(name)
+        if not (rendered == "auto" and offset == 0) and not math.isclose(
+            _computed_pixel(styles, name), offset, rel_tol=0, abs_tol=0.02
+        ):
+            raise ValueError("文本框在画布上的偏移与源码不一致。")
+        offsets[name] = offset
+    return offsets
+
+
+def _authored_geometry(candidates, computed):
     if candidates.get("position") != {"absolute"}:
         raise ValueError("Geometry edits require absolute positioning.")
     box = {}
@@ -234,13 +279,13 @@ def _verify_transform(transform, angle, origin, metrics):
             raise ValueError("Preview transform origin differs from the centered source origin.")
 
 
-def _geometry_target(text, selection, computed=None, *, allow_nested=False):
+def _geometry_target(text, selection, computed=None, *, moving=False):
     if selection.get("kind") not in {"text", "shape", "picture"}:
         raise ValueError("Resize and Rotate support fixed-position text, Shapes and Pictures.")
     event, repaired = _event_for(text, selection)
     if repaired or event is None or _kind_for(event) not in {"text", "shape", "picture"}:
         raise ValueError("Geometry editing requires a uniquely mapped text, Shape, or Picture.")
-    if event.has_element_child and not allow_nested:
+    if event.has_element_child and not moving:
         raise ValueError("Nested content is read-only for Resize and Rotate.")
     if selection["kind"] == "shape" and event.attrs.get("data-pptx-shape-geometry") not in SHAPE_GEOMETRY_TOKEN_SET:
         raise ValueError("Unsupported native Shape geometry.")
@@ -253,19 +298,39 @@ def _geometry_target(text, selection, computed=None, *, allow_nested=False):
     names = [declaration.name for declaration in declarations if declaration.name in relevant]
     if len(names) != len(set(names)):
         raise ValueError("Duplicate inline geometry needs a source edit.")
-    box, angle, origin_center, metrics = _authored_geometry(text, event, computed=computed)
+    styles = computed.get("styles") if isinstance(computed, dict) else None
+    offsets_only = (moving and selection["kind"] == "text" and isinstance(styles, dict)
+                    and styles.get("position") in {"static", "relative", "absolute"}
+                    and styles.get("transform") == "none")
+    candidates = _geometry_styles(text, event, offsets_only=offsets_only)
+    if offsets_only:
+        if styles.get("display") in {"contents", "none"}:
+            raise ValueError("这个元素没有可移动的文本框。")
+        if styles["position"] == "static" and event.has_element_child and (
+            not event.inline_text_only or computed.get("inline_text_children") is not True
+        ):
+            raise ValueError("文本框中包含独立定位的内容，移动会改变内部排版。")
+        offsets = _text_offsets(candidates, styles)
+        return event, raw, start, declarations, offsets, 0.0, False, {}
+    box, angle, origin_center, metrics = _authored_geometry(candidates, computed)
     return event, raw, start, declarations, box, angle, origin_center, metrics
 
 
 def inspect_move(text, selection, computed=None):
     try:
-        *_, move_box, angle, _, _metrics = _geometry_target(text, selection, computed, allow_nested=True)
+        *_, move_box, angle, _, _metrics = _geometry_target(text, selection, computed, moving=True)
     except ValueError as exc:
         reason = str(exc)
         return {
             "editable": False, "reason": reason,
             "resize": False, "rotate": False, "angle": 0,
             "resize_reason": reason, "rotate_reason": reason,
+        }
+    if move_box.get("position") in {"static", "relative"}:
+        reason = "这个文本框的大小由 HTML 自动排版。"
+        return {
+            "editable": True, "reason": "", **move_box, "angle": 0,
+            "resize": False, "rotate": False, "resize_reason": reason, "rotate_reason": reason,
         }
     try:
         *_, box, angle, origin_center, _metrics = _geometry_target(text, selection, computed)
@@ -335,7 +400,7 @@ def _apply_values(text, event, raw, start, declarations, values, property_name):
 
 def apply_move(text, selection, intent: dict[str, Any], computed=None):
     event, raw, start, declarations, box, _, _, _metrics = _geometry_target(
-        text, selection, computed, allow_nested=True
+        text, selection, computed, moving=True
     )
     values = {}
     for name, key in (("left", "dx"), ("top", "dy")):
@@ -346,7 +411,12 @@ def apply_move(text, selection, intent: dict[str, Any], computed=None):
             value = _changed_pixel(box[name] + delta, box[name])
             if value:
                 values[name] = value
-    return _apply_values(text, event, raw, start, declarations, values, "position")
+    if values and box.get("position") == "static":
+        # Relative offsets keep the original space in flex, grid and normal flow.
+        values = {"position": "relative", **values}
+    patch = _apply_values(text, event, raw, start, declarations, values, "position")
+    patch["move_styles"] = values
+    return patch
 
 
 def apply_geometry(text, selection, intent: dict[str, Any], computed=None):

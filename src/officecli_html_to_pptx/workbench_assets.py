@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from importlib.resources import files
 
 
@@ -10,7 +11,8 @@ INDEX_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OfficeCLI Author HTML Workbench</title>
+  <title>页幕 Yemu · HTML 幻灯片编辑与 PPTX 导出</title>
+  <link rel="icon" type="image/png" href="__YEMU_ICON__">
   <style>
     :root {
       color-scheme: light;
@@ -50,26 +52,31 @@ INDEX_HTML = r"""<!doctype html>
     :focus-visible { outline: 3px solid #a5a0ff; outline-offset: 2px; }
     .sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important; border: 0 !important; }
     .app-header { background: var(--surface); border-bottom: 1px solid var(--border); box-shadow: 0 2px 8px rgb(29 53 91 / 5%); z-index: 2; }
-    .topbar { min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 7px 22px; }
-    .brand { min-width: 292px; display: flex; align-items: center; gap: 11px; padding-right: 22px; border-right: 1px solid var(--border); }
-    .brand-mark { width: 30px; height: 30px; display: grid; place-items: center; color: var(--accent); }
-    .brand h1 { margin: 0; font-size: 20px; letter-spacing: -.04em; }
-    .brand-product { color: var(--muted); font-size: 16px; }
+    .topbar { min-height: 38px; display: flex; align-items: center; gap: 12px; padding: 3px 16px; }
+    .brand { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding-right: 14px; border-right: 1px solid var(--border); }
+    .brand > div { display: flex; align-items: baseline; gap: 8px; }
+    .brand-mark { display: block; width: 26px; height: 26px; }
+    .brand h1 { margin: 0; font-size: 17px; line-height: 1.1; }
+    .brand h1 span { color: var(--muted); font-size: 13px; font-weight: 500; }
+    .brand-product { display: block; color: var(--muted); font-size: 12px; line-height: 1.1; white-space: nowrap; }
     .document-meta { min-width: 0; flex: 1; display: flex; align-items: center; gap: 10px; }
     .document-icon { width: 20px; height: 20px; flex: 0 0 auto; color: #526483; }
     .project-path { flex: 0 0 auto; color: var(--muted); font-size: 13px; }
     #document-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
     .file-state, .workflow-state { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 6px 12px; white-space: nowrap; font-weight: 650; }
-    .file-state { color: var(--good); background: var(--good-soft); }
+    .file-state { padding: 3px 9px; color: var(--good); background: var(--good-soft); }
     .file-state[data-tone="warn"] { color: var(--warning); background: var(--warning-soft); }
     .file-state[data-tone="error"] { color: var(--bad); background: #fee4e2; }
     .top-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-    .top-actions > button { margin: 0; white-space: nowrap; }
+    .top-actions > button { min-height: 30px; padding-block: 3px; margin: 0; white-space: nowrap; }
+    .top-actions > .icon-button { width: 30px; }
     .top-actions #save, .top-actions #check, .top-actions #build { min-width: 100px; }
     .workflow-row { min-height: 46px; display: flex; align-items: center; gap: 18px; padding: 4px 24px 8px; border-top: 1px solid #eff2f8; }
     .workflow-label { font-weight: 650; white-space: nowrap; }
     .workflow-steps { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
     .workflow-step { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 5px 14px; border-radius: 999px; background: #f0f2f7; color: #5c6880; font-weight: 620; white-space: nowrap; }
+    #workflow-check { border: 0; }
+    #workflow-check:hover { text-decoration: underline; }
     .workflow-step::before { content: "○"; font-size: 15px; }
     .workflow-step[data-tone="ok"] { background: var(--good-soft); color: #126d37; }
     .workflow-step[data-tone="ok"]::before { content: "✓"; }
@@ -80,7 +87,24 @@ INDEX_HTML = r"""<!doctype html>
     .workflow-step[data-tone="busy"] { background: var(--accent-soft); color: #4239bd; }
     .workflow-arrow { color: #697791; font-size: 20px; }
     .workflow-review { margin-left: auto; color: #895000; background: var(--warning-soft); }
-    main { min-height: 0; display: grid; grid-template-columns: 252px minmax(360px,1fr) 352px; gap: 8px; padding: 8px; }
+    main {
+      --split: 8px; --rail-default: 252px; --rail-min: 144px; --rail-collapsed: 72px;
+      --inspector-default: 352px; --inspector-min: 240px; --canvas-min-width: 360px;
+      --side-space: calc(100% - var(--split) - var(--split) - var(--canvas-min-width));
+      --rail-track: clamp(var(--rail-min), var(--rail-size, var(--rail-default)), calc(var(--side-space) - var(--inspector-min)));
+      --inspector-track: clamp(var(--inspector-min), var(--inspector-size, var(--inspector-default)), calc(var(--side-space) - var(--rail-track)));
+      min-width: 0; min-height: 0; display: grid; padding: 8px;
+      grid-template-columns: var(--rail-track) var(--split) minmax(0,1fr) var(--split) var(--inspector-track);
+    }
+    .workspace-divider { display: grid; place-items: center; touch-action: none; user-select: none; -webkit-user-select: none; cursor: col-resize; outline-offset: -2px; }
+    .workspace-divider::before { content: ""; width: 3px; height: 32px; border-radius: 3px; background: var(--muted); opacity: .55; }
+    .workspace-divider[aria-orientation="horizontal"] { cursor: row-resize; background: var(--surface-soft); }
+    .workspace-divider[aria-orientation="horizontal"]::before { width: 36px; height: 3px; }
+    .workspace-divider:hover::before, .workspace-divider:focus-visible::before, .workspace-divider:active::before { background: var(--accent); opacity: 1; }
+    body[data-resizing] { user-select: none; -webkit-user-select: none; }
+    body[data-resizing] iframe { pointer-events: none; }
+    body[data-resizing="width"] * { cursor: col-resize !important; }
+    body[data-resizing="height"] * { cursor: row-resize !important; }
     .panel { min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
     .sidebar { display: flex; flex-direction: column; }
     .rail-heading { min-height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 15px; border-bottom: 1px solid var(--border); }
@@ -93,9 +117,14 @@ INDEX_HTML = r"""<!doctype html>
     .slide-thumbnail button.current { border: 2px solid var(--accent); background: #f0f1ff; box-shadow: 0 0 0 2px rgb(79 70 229 / 12%); }
     .slide-thumbnail iframe { display: block; flex: none; width: 100%; height: auto; aspect-ratio: 16/9; border: 0; background: white; pointer-events: none; transform-origin: top left; }
     .slide-thumbnail .slide-label { overflow: hidden; padding: 1px 3px 2px; color: #25334e; font-size: 13px; font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-    #preview-panel { min-width: 0; display: grid; grid-template-rows: 48px minmax(190px,1fr) 208px; gap: 0; padding: 0; }
-    #preview-panel.dock-collapsed { grid-template-rows: 48px minmax(0,1fr) 42px; }
-    .canvas-toolbar { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+    #preview-panel {
+      --toolbar-height: 48px; --dock-default: 208px; --dock-min: 96px; --canvas-min-height: 150px;
+      --dock-track: clamp(var(--dock-min), var(--dock-size, var(--dock-default)), calc(100% - var(--toolbar-height) - var(--split) - var(--canvas-min-height)));
+      min-width: 0; display: grid; grid-template-rows: var(--toolbar-height) minmax(0,1fr) var(--split) var(--dock-track); padding: 0;
+    }
+    #preview-panel.dock-collapsed { grid-template-rows: var(--toolbar-height) minmax(0,1fr) 0 42px; }
+    #preview-panel.dock-collapsed #dock-divider, body.rail-collapsed #rail-divider { visibility: hidden; }
+    .canvas-toolbar { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); overflow: auto hidden; }
     .toolbar-divider { width: 1px; height: 25px; margin: 0 3px; background: var(--border); }
     #slide-picker { max-width: 118px; }
     #selected-chip { max-width: 210px; overflow: hidden; border-radius: 6px; padding: 7px 10px; background: var(--accent-soft); color: #3730a3; text-overflow: ellipsis; white-space: nowrap; }
@@ -112,7 +141,8 @@ INDEX_HTML = r"""<!doctype html>
     #preview-frame { display: block; width: 100%; height: 100%; border: 0; background: white; }
     .dock { min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
     .dock-header { min-height: 42px; display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: #fbfcff; }
-    .dock-tabs { min-width: 0; flex: 1; min-height: 42px; display: flex; align-items: stretch; gap: 2px; padding: 0 10px; }
+    .dock-tabs { min-width: 0; flex: 1; min-height: 42px; display: flex; align-items: stretch; gap: 2px; padding: 0 10px; overflow: auto hidden; }
+    .dock-tabs [role="tab"] { flex: none; white-space: nowrap; }
     #dock-toggle { align-self: center; width: 32px; height: 30px; min-height: 30px; margin: 0 8px; padding: 4px; }
     #dock-toggle svg { transition: transform .16s ease; }
     #preview-panel.dock-collapsed #dock-toggle svg { transform: rotate(180deg); }
@@ -143,8 +173,17 @@ INDEX_HTML = r"""<!doctype html>
     .build-record code { grid-column: 1 / -1; user-select: all; }
     .build-record-actions { display: flex; grid-column: 1 / -1; gap: 8px; }
     .build-record-actions button { min-height: 30px; padding: 4px 9px; font-size: 12px; }
-    .diagnostic { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid #edf0f5; }
-    .diagnostic code { color: var(--bad); font-weight: 700; }
+    .diagnostic { margin: 2px 0 8px; padding: 8px 12px; background: var(--surface-soft); border-inline-start: 4px solid var(--warning); border-radius: 5px; overflow-wrap: anywhere; }
+    .diagnostic.blocking { border-inline-start-color: var(--bad); }
+    .diagnostic header, .diagnostic nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+    .diagnostic h3 { margin: 0; font-size: 16px; line-height: 1.45; }
+    .diagnostic-impact { color: var(--warning); font-size: 13px; font-weight: 700; }
+    .diagnostic.blocking .diagnostic-impact { color: var(--bad); }
+    .diagnostic nav { margin-inline-start: auto; }
+    .diagnostic nav button, .diagnostic nav select { min-height: 30px; padding: 3px 9px; color: var(--ink); font-size: 13px; }
+    .diagnostic p { margin: 5px 0; color: var(--ink); line-height: 1.6; }
+    .diagnostic summary { width: fit-content; color: var(--muted); cursor: pointer; }
+    .diagnostic pre { margin: 5px 0; color: var(--muted); font: 12px/1.5 monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
     .empty-state { padding: 18px; color: var(--muted); }
     #message, #preview-error, #selection-status { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
     #preview-error { color: var(--bad); }
@@ -154,6 +193,8 @@ INDEX_HTML = r"""<!doctype html>
     #inspector-type { border-radius: 5px; padding: 4px 9px; background: var(--accent-soft); color: #3730a3; font-size: 12px; font-weight: 650; }
     #inspector { margin: 0; padding: 8px 12px 16px; border: 0; }
     #inspector-selection { color: #41506c; }
+    #page-background-fields { min-width: 0; margin: 6px 0; padding: 8px 10px; border: 0; border-radius: 7px; background: var(--surface-soft); }
+    #background-swatch { height: 32px; margin-top: 6px; border: 1px solid var(--border); border-radius: 5px; }
     #inspector-actions { color: #596985; line-height: 1.55; }
     #replace-picture { width: 100%; }
     #inspector-content, #inspector-appearance, #inspector-advanced { margin: 6px 0; border: 0; border-radius: 7px; background: var(--surface-soft); }
@@ -198,32 +239,28 @@ INDEX_HTML = r"""<!doctype html>
     #message:not(:empty) { color: var(--good); }
     #message[data-tone="error"]:not(:empty) { color: var(--bad); }
     #preview-error:not(:empty) { color: var(--bad); }
-    body.rail-collapsed main { grid-template-columns: 72px minmax(360px,1fr) 352px; }
+    body.rail-collapsed main { --rail-track: var(--rail-collapsed); }
     body.rail-collapsed .rail-heading { justify-content: center; padding: 0 4px; }
     body.rail-collapsed .rail-heading h2, body.rail-collapsed #slide-count, body.rail-collapsed .slide-thumbnail .slide-label { display: none; }
     body.rail-collapsed #slide-rail { padding-inline: 5px; }
     body.rail-collapsed .slide-thumbnail button { aspect-ratio: 1; }
     @media (max-width: 1200px) {
-      main { grid-template-columns: 220px minmax(320px,1fr) 290px; }
-      body.rail-collapsed main { grid-template-columns: 72px minmax(320px,1fr) 290px; }
-      .topbar { padding-inline: 14px; gap: 10px; }
-      .brand { min-width: 250px; padding-right: 14px; }
+      main { --rail-default: 220px; --inspector-default: 290px; --canvas-min-width: 320px; }
+      .topbar { flex-wrap: wrap; padding-inline: 14px; gap: 10px; }
+      .document-meta { min-width: 160px; }
+      .brand { padding-right: 14px; }
+      .brand > div { display: block; }
       .workflow-row { padding-inline: 16px; }
     }
     @media (max-width: 900px) {
       body { min-height: 0; height: 100vh; overflow: hidden; }
-      .topbar { flex-wrap: wrap; }
-      .brand { min-width: 220px; }
-      .document-meta { min-width: 160px; }
       .top-actions { gap: 4px; }
       .top-actions #save, .top-actions #check, .top-actions #build { min-width: 40px; }
-      main { grid-template-columns: 72px minmax(0,1fr) 270px; gap: 5px; padding: 5px; }
-      body.rail-collapsed main { grid-template-columns: 56px minmax(0,1fr) 270px; }
+      main { --rail-min: 72px; --rail-default: 72px; --rail-collapsed: 56px; --inspector-default: 270px; --inspector-min: 216px; --canvas-min-width: 260px; padding: 5px; }
       #slide-rail { padding-inline: 4px; }
       .slide-thumbnail button { padding: 2px; }
       .slide-thumbnail .slide-label { font-size: 10px; }
-      #preview-panel { grid-template-rows: 46px minmax(220px,1fr) 190px; }
-      #preview-panel.dock-collapsed { grid-template-rows: 46px minmax(0,1fr) 42px; }
+      #preview-panel { --toolbar-height: 46px; --dock-default: 190px; }
       .canvas-toolbar { gap: 5px; padding-inline: 6px; }
       .canvas-toolbar button { padding-inline: 7px; }
       #selected-chip { display: none; }
@@ -238,11 +275,11 @@ INDEX_HTML = r"""<!doctype html>
     }
     @media (max-width: 680px) {
       body { height: auto; min-height: 100vh; grid-template-rows: auto auto 40px; overflow: auto; }
-      .topbar { gap: 6px; padding: 7px 9px; }
-      .brand { min-width: auto; border: 0; padding-right: 4px; }
-      .brand-product, .document-icon { display: none; }
+      .topbar { gap: 4px; padding: 3px 9px; }
+      .brand { border: 0; padding-right: 4px; }
+      .brand h1 span, .document-icon { display: none; }
       #document-name { max-width: 145px; font-size: 12px; }
-      .top-actions { width: 100%; justify-content: flex-end; }
+      .top-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
       .workflow-row { gap: 7px; padding: 4px 10px 8px; }
       .workflow-label { display: none; }
       .workflow-steps { gap: 4px; }
@@ -250,16 +287,17 @@ INDEX_HTML = r"""<!doctype html>
       .workflow-arrow { font-size: 15px; }
       .workflow-row { flex-wrap: wrap; }
       .workflow-review { margin-left: 0; }
-      main, body.rail-collapsed main { grid-template-columns: minmax(0,1fr); gap: 6px; padding: 6px; }
+      main { grid-template-columns: minmax(0,1fr); gap: 6px; padding: 6px; }
+      main > .workspace-divider { display: none; }
       .sidebar { max-height: 150px; }
       .rail-heading { min-height: 37px; }
       #slide-rail { flex-direction: row; align-items: flex-start; }
       .slide-thumbnail { width: 130px; }
-      #preview-panel { min-height: 560px; grid-template-rows: 46px minmax(240px,1fr) 190px; }
-      #preview-panel.dock-collapsed { grid-template-rows: 46px minmax(240px,1fr) 42px; }
+      #preview-panel { height: max(560px, 75vh); }
       .inspector-panel { min-height: 300px; }
       #footer { gap: 10px; padding-inline: 8px; font-size: 10px; }
     }
+    @media (pointer: coarse) { main { --split: 14px; } }
     @media (prefers-color-scheme: dark) {
       :root { color-scheme: dark; --canvas:#121923; --surface:#192333; --surface-soft:#202c3e; --border:#35445c; --ink:#e8edf7; --muted:#a5b2c9; --accent:#a29bff; --accent-soft:#302d62; --good:#73d598; --good-soft:#1e4434; --warning:#ffd267; --warning-soft:#51401e; --bad:#ff938b; --shadow:0 8px 28px rgb(0 0 0 / 35%); }
       .workflow-step { background: #283449; color: #c4ccdc; }
@@ -306,8 +344,8 @@ INDEX_HTML = r"""<!doctype html>
   <header class="app-header">
     <div class="topbar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" width="30" height="30" fill="none"><path d="M7 9h17a3 3 0 0 1 3 3v18H10a3 3 0 0 1-3-3V9Z" fill="currentColor" opacity=".75"/><path d="M13 4h16a3 3 0 0 1 3 3v17H16a3 3 0 0 1-3-3V4Z" fill="currentColor"/><path d="M18 9h9v9h-9z" fill="white" opacity=".9"/></svg></span>
-        <h1>OfficeCLI</h1><span class="brand-product">Workbench</span>
+        <img class="brand-mark" src="__YEMU_ICON__" width="26" height="26" alt="">
+        <div><h1>页幕 <span lang="en">Yemu</span></h1><span class="brand-product">HTML 幻灯片编辑器</span></div>
       </div>
       <div class="document-meta"><svg class="document-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5h7l2 2H21v9H3zM3 7.5V5h7l2 2h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span class="project-path">本地项目&nbsp;/</span><span id="document-name">本地项目</span><span id="file-state" class="file-state" data-tone="idle">载入中</span></div>
       <span id="state" aria-label="草稿保存状态">Loading</span><span id="author-status" aria-label="文档类型"></span>
@@ -317,9 +355,9 @@ INDEX_HTML = r"""<!doctype html>
         <button id="recover" type="button" hidden>恢复草稿</button>
         <button id="open-build" class="icon-button quiet" type="button" aria-label="打开最新 PPTX（Alt+Shift+O；macOS 为 Option+Shift+O）" aria-keyshortcuts="Alt+Shift+O" title="打开最新 PPTX · Alt+Shift+O（macOS Option+Shift+O）" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6-9 9M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <button id="reveal-build" class="icon-button quiet" type="button" aria-label="在文件管理器中定位最新 PPTX（Alt+Shift+F；macOS 为 Option+Shift+F）" aria-keyshortcuts="Alt+Shift+F" title="定位最新 PPTX · Alt+Shift+F（macOS Option+Shift+F）" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
-        <button id="save" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-7h8v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg> 保存</button>
+        <button id="save" type="button" title="将草稿保存到当前 HTML 文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-7h8v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg> 保存 HTML</button>
         <button id="check" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> 检查</button>
-        <button id="build" class="primary" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5Zm0 5v8m-7-7 7 4 7-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg> 构建新版本</button>
+        <button id="build" class="primary" type="button" title="将已检查的 HTML 导出为新的 PPTX 文件" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg> 导出 PPTX</button>
       </nav>
     </div>
     <div class="workflow-row" aria-label="工作流程">
@@ -327,21 +365,22 @@ INDEX_HTML = r"""<!doctype html>
       <div class="workflow-steps">
         <span id="workflow-save" class="workflow-step" data-tone="idle">读取草稿</span>
         <span class="workflow-arrow" aria-hidden="true">→</span>
-        <span id="workflow-check" class="workflow-step" data-tone="idle">等待检查</span>
+        <button id="workflow-check" type="button" class="workflow-step" data-tone="idle" aria-controls="diagnostics-panel" title="查看检查结果">等待检查</button>
         <span class="workflow-arrow" aria-hidden="true">→</span>
-        <span id="workflow-build" class="workflow-step" data-tone="idle">尚未构建</span>
+        <span id="workflow-build" class="workflow-step" data-tone="idle">待导出 PPTX</span>
       </div>
       <span id="workflow-review" class="workflow-state workflow-review" data-tone="warn" hidden>等待视觉复核</span>
       <span id="preview-status" data-status="IDLE" aria-label="预览状态">Preview IDLE</span>
       <span id="contract-status" aria-label="检查状态">UNKNOWN</span>
-      <span id="build-status" aria-label="构建状态">IDLE</span>
+      <span id="build-status" aria-label="PPTX 导出状态">IDLE</span>
     </div>
   </header>
-  <main>
-    <nav class="panel sidebar" aria-label="页面导航">
+  <main id="workspace">
+    <nav id="pages-panel" class="panel sidebar" aria-label="页面导航">
       <div class="rail-heading"><h2>页面</h2><span id="slide-count">0</span><button id="rail-toggle" class="icon-button quiet" type="button" aria-label="折叠页面栏" aria-controls="slide-rail" aria-expanded="true" title="折叠页面栏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
       <div id="slide-rail" aria-label="幻灯片列表"></div>
     </nav>
+    <div id="rail-divider" class="workspace-divider" data-pane="rail" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="pages-panel" aria-label="页面栏宽度" title="拖动调整页面栏宽度，双击恢复默认"></div>
     <section id="preview-panel" class="panel" aria-label="幻灯片画布">
       <div class="canvas-toolbar">
         <label class="sr-only" for="slide-picker">当前页面</label><select id="slide-picker" aria-label="当前页面"><option value="1">第 1 页</option></select>
@@ -350,21 +389,23 @@ INDEX_HTML = r"""<!doctype html>
         <span id="text-format-tools" role="group" aria-label="选中文字的格式" hidden>
           <button type="button" data-format="bold" aria-label="加粗" aria-pressed="false" aria-keyshortcuts="Control+B Meta+B" title="加粗（Ctrl / ⌘ + B）"><b>B</b></button>
           <button type="button" data-format="italic" aria-label="斜体" aria-pressed="false" aria-keyshortcuts="Control+I Meta+I" title="斜体（Ctrl / ⌘ + I）"><i>I</i></button>
-          <button type="button" data-format="apply" title="应用到草稿（Enter）">完成</button>
+          <button type="button" data-format="apply" title="结束文字编辑（Enter）">完成</button>
         </span>
         <span id="canvas-tools-spacer"></span>
+        <button id="edit-page-background" type="button" disabled>页面背景</button>
         <button id="go-source" type="button" title="定位源码" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-11-2 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>定位源码</button>
         <label class="sr-only" for="canvas-zoom">画布缩放</label><select id="canvas-zoom" aria-label="画布缩放"><option value="fit">适应画布</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option></select>
         <button id="fit-canvas" class="quiet icon-button" type="button" aria-label="适应画布" title="适应画布"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
       <div id="canvas-viewport"><div id="preview-shell"><iframe id="preview-frame" title="实时幻灯片预览" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></div></div>
-      <section class="dock" aria-label="源代码与构建面板">
+      <div id="dock-divider" class="workspace-divider" data-pane="dock" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="bottom-panel" aria-label="底部标签面板高度" title="拖动调整底部标签面板高度，双击恢复默认"></div>
+      <section id="bottom-panel" class="dock" aria-label="源代码与导出面板">
         <div class="dock-header">
         <nav class="dock-tabs" role="tablist" aria-label="下方面板">
           <button id="tab-source" type="button" role="tab" data-panel="source" aria-controls="source-panel" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-11-2 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>源代码</span></button>
           <button id="tab-patch" type="button" role="tab" data-panel="patch" aria-controls="patch-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11a4 4 0 0 1 0 8h-2m-1-3-3 3 3 3M4 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>修改差异</span></button>
-          <button id="tab-diagnostics" type="button" role="tab" data-panel="diagnostics" aria-controls="diagnostics-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>诊断</span> <span id="diagnostics-count" class="tab-count">0</span></button>
-          <button id="tab-build" type="button" role="tab" data-panel="build" aria-controls="build-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>构建记录</span> <span id="build-count" class="tab-count">0</span></button>
+          <button id="tab-diagnostics" type="button" role="tab" data-panel="diagnostics" aria-controls="diagnostics-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>检查结果</span> <span id="diagnostics-count" class="tab-count">0</span></button>
+          <button id="tab-build" type="button" role="tab" data-panel="build" aria-controls="build-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>导出记录</span> <span id="build-count" class="tab-count">0</span></button>
         </nav>
         <button id="dock-toggle" class="icon-button quiet" type="button" aria-label="收起下方面板" title="收起下方面板" aria-controls="dock-panels" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
@@ -373,23 +414,38 @@ INDEX_HTML = r"""<!doctype html>
             <div class="source-editor"><div id="source-lines" aria-hidden="true"></div><pre id="source-code" aria-hidden="true"></pre><textarea id="editor" wrap="off" spellcheck="false" aria-label="源代码编辑器"></textarea></div>
           </section>
           <section id="patch-panel" role="tabpanel" aria-labelledby="tab-patch" hidden><pre id="source-diff" class="muted">尚无修改。</pre></section>
-          <section id="diagnostics-panel" role="tabpanel" aria-labelledby="tab-diagnostics" hidden aria-label="诊断结果"><div id="diagnostics" aria-live="polite"><p class="empty-state">检查结果会显示在这里。</p></div></section>
-          <section id="build-panel" role="tabpanel" aria-labelledby="tab-build" hidden aria-label="构建记录"><div id="build-records"><p class="empty-state">构建完成后会显示版本记录。</p></div></section>
+          <section id="diagnostics-panel" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
+            <div id="diagnostics" aria-live="polite"></div>
+            <template id="diagnostic-card"><article class="diagnostic">
+              <header><span class="diagnostic-impact"></span><h3></h3><nav aria-label="问题位置"></nav></header>
+              <p></p><details><summary>技术详情</summary><pre></pre></details>
+            </article></template>
+          </section>
+          <section id="build-panel" role="tabpanel" aria-labelledby="tab-build" hidden aria-label="导出记录"><div id="build-records"><p class="empty-state">导出的 PPTX 会列在这里。</p></div></section>
         </div>
       </section>
     </section>
+    <div id="inspector-divider" class="workspace-divider" data-pane="inspector" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="inspector-panel" aria-label="对象属性栏宽度" title="拖动调整对象属性栏宽度，双击恢复默认"></div>
     <aside id="inspector-panel" class="panel inspector-panel" aria-label="对象属性">
       <div class="inspector-heading"><h2>对象属性</h2><span id="inspector-type">未选择对象</span></div>
       <section id="inspector" aria-label="已选对象属性">
         <p id="inspector-selection" class="muted">在画布中选择对象以查看属性。</p>
         <p id="inspector-actions" class="muted"></p>
         <button id="replace-picture" type="button" hidden disabled>替换图片</button>
+        <fieldset id="page-background-fields" aria-label="编辑当前页背景" hidden>
+          <div class="inspector-field"><label for="bg-mode">背景类型</label><select id="bg-mode"><option value="other" disabled>原稿中的复杂背景</option><option value="solid">纯色</option><option value="linear">双色线性渐变</option></select></div>
+          <div class="inspector-field"><label for="bg-color">背景颜色</label><input id="bg-color" type="color"></div>
+          <div class="inspector-field"><label for="bg-start">渐变起始色</label><input id="bg-start" type="color"></div>
+          <div class="inspector-field"><label for="bg-end">渐变结束色</label><input id="bg-end" type="color"></div>
+          <div class="inspector-field"><label for="bg-angle">渐变角度</label><input id="bg-angle" type="number" min="0" max="360" step="any" required title="0° 向上，90° 向右，180° 向下"></div>
+          <div id="background-swatch" aria-hidden="true"></div>
+        </fieldset>
         <details id="inspector-content" open><summary>内容</summary><div id="inspector-content-fields"></div></details>
         <details id="inspector-appearance" open><summary><span>形状与外观</span><span id="inspector-appearance-count"></span></summary><div id="inspector-fields"></div></details>
         <p id="inspector-hint" hidden></p>
         <details id="inspector-advanced"><summary>高级 / 来源信息</summary><dl>
           <dt>源文件</dt><dd id="source"></dd><dt>已保存 SHA-256</dt><dd id="source-sha"></dd>
-          <dt>草稿 SHA-256</dt><dd id="draft-sha"></dd><dt>构建目录</dt><dd id="output-root"></dd><dt>恢复草稿</dt><dd id="recovery"></dd>
+          <dt>草稿 SHA-256</dt><dd id="draft-sha"></dd><dt>导出目录</dt><dd id="output-root"></dd><dt>恢复草稿</dt><dd id="recovery"></dd>
         </dl><div id="inspector-source-rows"></div></details>
         <label class="sr-only" for="inspector-text">文本内容</label><textarea id="inspector-text" hidden disabled></textarea>
         <div id="inspector-text-origin" class="sr-only"></div>
@@ -459,6 +515,7 @@ INDEX_HTML = r"""<!doctype html>
       let currentInspectorData = null;
       let stagedInspector = null;
       let inspectorApplying = false;
+      let canvasTextEdit = null;
       let editVersion = 0;
       let lastServerText = null;
       let mutationQueue = Promise.resolve();
@@ -487,8 +544,8 @@ INDEX_HTML = r"""<!doctype html>
         editor.focus({preventScroll: true});
         locateSourceLine(activeLine);
       });
-      function tellCanvas(type, data = {}) {
-        previewFrame.contentWindow.postMessage({channel: "officecli-workbench-preview", type, ...data}, "*");
+      function tellCanvas(type, data = {}, frame = previewFrame) {
+        frame.contentWindow?.postMessage({channel: "officecli-workbench-preview", type, ...data}, "*");
       }
 
       const textFormatTools = document.getElementById("text-format-tools");
@@ -504,6 +561,15 @@ INDEX_HTML = r"""<!doctype html>
 
       function normalizedText(value) { return String(value).replace(/\r\n?/g, "\n"); }
       function editorMatchesText(value, text) { return normalizedText(value) === normalizedText(text); }
+      window.yemuHasUnsavedChanges = () => Boolean(snapshot && (stagedInspector || canvasTextEdit?.modified ||
+        canvasTextEdit?.submitted || snapshot.draft_sha256 !== snapshot.source_sha256 ||
+        !editorMatchesText(editor.value, snapshot.text) || snapshot.build?.status === "BUILDING"));
+      window.addEventListener("beforeunload", event => {
+        if (window.yemuHasUnsavedChanges()) {
+          event.preventDefault();
+          event.returnValue = "";
+        }
+      });
       function editorDraftText() {
         return snapshot && editorMatchesText(editor.value, snapshot.text) ? snapshot.text : editor.value;
       }
@@ -549,12 +615,31 @@ INDEX_HTML = r"""<!doctype html>
 
       function updatePreview(body) {
         if (!body.preview) return;
+        if (canvasTextEdit) {
+          canvasTextEdit.resolve?.(false);
+          canvasTextEdit = null;
+        }
         preview = body.preview;
         if (body.preview.status === "CURRENT" && body.preview.html) {
           previewFrame.srcdoc = body.preview.html;
           renderRail();
         }
         paintPreviewState(body.preview);
+      }
+
+      function updateMovedPreview(body, chosen) {
+        const next = body.preview, styles = body.source_patch?.move_styles;
+        if (!styles || next?.status !== "CURRENT" || preview?.revision !== chosen.preview_revision ||
+            next.source_map[chosen.marker]?.status !== "mapped") return false;
+        const change = {fromRevision: preview.revision, revision: next.revision, marker: chosen.marker, styles};
+        preview = next;
+        tellCanvas("move-applied", change);
+        for (const thumbnail of slideRail.querySelectorAll("iframe")) {
+          const apply = () => tellCanvas("move-applied", change, thumbnail);
+          if (thumbnail.dataset.loaded) apply();
+          else thumbnail.addEventListener("load", apply, {once:true});
+        }
+        return true;
       }
 
       const inspectorLabels = {
@@ -630,7 +715,9 @@ INDEX_HTML = r"""<!doctype html>
 
       function setInspectorEditState() {
         if (!inspectorApply) return;
-        inspectorApply.disabled = !stagedInspector || inspectorApplying;
+        ui("page-background-fields").disabled = inspectorApplying;
+        inspectorApply.disabled = !stagedInspector || inspectorApplying ||
+          (stagedInspector.intent.kind === "page-background" && stagedInspector.intent.mode === "linear" && !ui("bg-angle").validity.valid);
         if (inspectorCancel) inspectorCancel.hidden = !stagedInspector;
         if (inspectorCancel) inspectorCancel.disabled = !stagedInspector || inspectorApplying;
         inspectorFields.querySelectorAll(".inspector-edit-control").forEach((control) => {
@@ -666,7 +753,7 @@ INDEX_HTML = r"""<!doctype html>
           return false;
         }
         if (!stagedInspector) return true;
-        inspectorHint && (inspectorHint.textContent = `先点击“应用到草稿”再执行“${action}”，或取消此字段修改。`);
+        inspectorHint && (inspectorHint.textContent = `请先点击「${inspectorApply.textContent}」或取消修改，再${action}。`);
         return false;
       }
 
@@ -683,7 +770,7 @@ INDEX_HTML = r"""<!doctype html>
         if (inspectorHint) inspectorHint.hidden = false;
         if (inspectorHint) {
           inspectorHint.hidden = false;
-          inspectorHint.textContent = `已修改“${inspectorFieldLabel(fieldKey)}”，应用到草稿后才能切换字段或对象。`;
+          inspectorHint.textContent = fieldKey === "page-background" ? "点击「应用背景」即可查看这一页的效果。" : `已修改“${inspectorFieldLabel(fieldKey)}”，应用到草稿后才能切换字段或对象。`;
         }
         setInspectorEditState();
       }
@@ -703,6 +790,7 @@ INDEX_HTML = r"""<!doctype html>
       }
 
       function clearInspector(messageText = "选择画布对象以查看可编辑属性。") {
+        showPageBackground(null);
         textFormatTools.hidden = true;
         const dropped = Boolean(stagedInspector);
         stagedInspector = null;
@@ -742,9 +830,24 @@ INDEX_HTML = r"""<!doctype html>
         replacePicture.disabled = true;
       }
 
+      function paintFooterSelection(editing = false) {
+        if (!selected || !footerSelection) return;
+        const hints = [`已选中：${inspectorSelection.textContent}`];
+        if (selected.kind === "text") {
+          if (editing) hints.push(selected.move.editable ? "正在编辑文字，点「完成」后可拖动" : "正在编辑文字");
+          else {
+            hints.push(selected.move.editable ? "拖动可移动" : "此布局暂不支持拖动");
+            if (selected.textEditable) hints.push("双击编辑文字");
+          }
+        }
+        footerSelection.textContent = hints.join(" · ");
+      }
+
       function renderInspector(selection, identity, hintText = "") {
+        const sameObject = selected?.marker === selection.marker && selected.pick === identity.pick;
         const inspector = selection.inspector || {};
         const pending = stagedInspector?.marker === selection.marker ? stagedInspector : null;
+        showPageBackground(inspector.background ? pending?.intent || inspector.background : null);
         pictureInput = null;
         picturePickIdentity = null;
         pictureReadRequest += 1;
@@ -770,20 +873,20 @@ INDEX_HTML = r"""<!doctype html>
         const geometryLabel = geometryNames[geometry] || geometry || "原生形状";
         const kindLabels = {
           text: "文本框", picture: "图片", table: "表格单元格", "table-cell": "表格单元格",
-          chart: "原生图表", "localized-fallback": "局部视觉回退", shape: "原生形状",
+          chart: "原生图表", "localized-fallback": "局部视觉回退", shape: "原生形状", "slide-background": "页面背景",
         };
         const label = selection.kind === "shape" ? geometryLabel : (kindLabels[selection.kind] || inspectorFieldLabel(selection.kind || "object"));
         const objectName = text.computed || text.source;
         const objectLabel = selection.kind === "shape" && objectName
           ? `${geometryLabel} · ${String(objectName).replace(/\s+/g, " ").slice(0, 34)}`
           : label;
-        inspectorSelection.textContent = objectLabel;
+        inspectorSelection.textContent = inspector.background ? `第 ${selection.slide} 页背景` : objectLabel;
         if (inspectorType) inspectorType.textContent = kindLabels[selection.kind] || label;
         if (selectedChip) selectedChip.textContent = objectLabel;
-        if (footerSelection) footerSelection.textContent = `已选中：${objectLabel}`;
+        paintFooterSelection();
         const hasLocalOverride = Object.values(inspector.fields || {}).some((field) => field.local_override && field.editable);
         if (inspectorHint) {
-          inspectorHint.textContent = hintText || (hasLocalOverride
+          inspectorHint.textContent = hintText || (inspector.background ? "只修改当前页。应用后可撤销，保存 HTML 后即可导出。" : hasLocalOverride
             ? "仅修改当前对象，不影响共享样式。"
             : "修改属性后应用到草稿。");
           inspectorHint.hidden = false;
@@ -813,8 +916,10 @@ INDEX_HTML = r"""<!doctype html>
         }
         if (selection.status !== "mapped") addInspectorSource("只读状态", null, "", selection.reason || "无法映射到可靠的 HTML 来源。");
         const shownFields = Object.entries(inspector.fields || {});
-        if (inspectorContent) inspectorContent.open = Boolean(text.source || text.computed || text.reason);
-        if (inspectorAppearance) inspectorAppearance.open = shownFields.length > 0;
+        if (!sameObject) {
+          if (inspectorContent) inspectorContent.open = Boolean(text.source || text.computed || text.reason);
+          if (inspectorAppearance) inspectorAppearance.open = shownFields.length > 0;
+        }
         if (inspectorAppearanceCount) inspectorAppearanceCount.textContent = String(shownFields.length);
         if (shownFields.some(([, field]) => field.local_override && field.editable)) {
           inspectorHint && (inspectorHint.textContent = "仅修改当前对象，不影响共享样式。");
@@ -996,6 +1101,7 @@ INDEX_HTML = r"""<!doctype html>
           if (deleteObject) deleteObject.title = structure.delete?.reason || "";
         }
         const available = [];
+        if (inspector.background) available.push("可编辑页面背景");
         if (selected.textEditable) available.push("可编辑文字");
         if (selected.pictureEditable) available.push("可替换图片");
         if (move.editable) available.push("可移动");
@@ -1049,37 +1155,7 @@ INDEX_HTML = r"""<!doctype html>
         const available = Boolean(body.recovery && body.recovery.available);
         document.getElementById("recovery").textContent = available ? "Available (not applied)" : "None";
         recover.hidden = !available;
-        const checkRecord = body.check || snapshot.contract_check || {};
-        const buildItems = body.build?.diagnostics || (
-          snapshot.build?.initiating_sha256 === snapshot.draft_sha256 && snapshot.build.diagnostics
-        );
-        const items = (buildItems && buildItems.length) ? buildItems : (checkRecord.diagnostics || []);
-        diagnostics.textContent = "";
-        ui("diagnostics-count").textContent = String(items.length);
-        if (!items.length) {
-          const empty = document.createElement("p");
-          empty.className = "muted";
-          empty.textContent = "暂无契约诊断。";
-          diagnostics.appendChild(empty);
-        } else {
-          items.forEach((item) => {
-            const row = document.createElement("div");
-            row.className = "diagnostic";
-            const title = document.createElement("code");
-            title.textContent = `[${item.code}] ${item.severity} · ${item.blocking ? "BLOCK" : "advisory"}`;
-            row.appendChild(title);
-            const text = document.createElement("div");
-            text.textContent = item.message || "";
-            row.appendChild(text);
-            if (item.source_object) {
-              const source = document.createElement("div");
-              source.className = "muted";
-              source.textContent = `来源：${item.source_object}`;
-              row.appendChild(source);
-            }
-            diagnostics.appendChild(row);
-          });
-        }
+        paintDiagnostics(snapshot, editorMatchesDraft, body.build);
         build.disabled = !(
           editorMatchesDraft &&
           snapshot.author_status === "AUTHOR" &&
@@ -1104,7 +1180,7 @@ INDEX_HTML = r"""<!doctype html>
       }
 
       async function applyHistory(action) {
-        if (!requireAppliedInspector("撤销或重做")) return;
+        if (!requireAppliedInspector("撤销或重做") || !await finishCanvasText()) return;
         if (historyBusy || !snapshot || !editorMatchesText(editor.value, snapshot.text)) return;
         const history = snapshot.history || {};
         if (!history[`can_${action}`]) return;
@@ -1180,6 +1256,7 @@ INDEX_HTML = r"""<!doctype html>
           selectionStatus.textContent = "可在画布中选择对象。";
         }
         requestedSlide = selected;
+        ui("edit-page-background").disabled = !preview.source_map?.[`wb-slide-${selected}`] || preview.status !== "CURRENT";
         ui("slide-picker").value = String(selected);
         ui("footer-page").textContent = `第 ${selected} / ${preview.slide_count} 页`;
         const payload = {channel: "officecli-workbench-preview", type: "show-slide", index: selected - 1};
@@ -1223,10 +1300,8 @@ INDEX_HTML = r"""<!doctype html>
           thumbnail.inert = true;
           thumbnail.srcdoc = preview.html;
           thumbnail.addEventListener("load", () => {
-            thumbnail.contentWindow.postMessage(
-              {channel: "officecli-workbench-preview", type: "show-slide", index: slide.index - 1},
-              "*",
-            );
+            thumbnail.dataset.loaded = "true";
+            tellCanvas("show-slide", {index: slide.index - 1}, thumbnail);
           });
           button.appendChild(thumbnail);
           button.addEventListener("click", () => selectSlide(slide.index));
@@ -1242,7 +1317,7 @@ INDEX_HTML = r"""<!doctype html>
       }
 
       async function refreshPreview() {
-        if (!requireAppliedInspector("刷新预览")) return;
+        if (!requireAppliedInspector("刷新预览") || !await finishCanvasText()) return;
         const requestId = ++previewRequest;
         paintPreviewState({status: "STALE"});
         try {
@@ -1273,9 +1348,77 @@ INDEX_HTML = r"""<!doctype html>
         previewTimer = setTimeout(refreshPreview, 300);
       }
 
+      function postInspectorEdit(marker, previewRevision, revision, intent) {
+        return api("/api/inspector/apply", {method: "POST", body: JSON.stringify({
+          marker, preview_revision: previewRevision, draft_revision: revision.draft_revision,
+          draft_sha256: revision.draft_sha256, intent,
+        })});
+      }
+
+      function finishCanvasText() {
+        const edit = canvasTextEdit;
+        if (!edit) return true;
+        if (!edit.done) edit.done = new Promise(resolve => { edit.resolve = resolve; });
+        if (!edit.ending) tellCanvas("finish-text-edit", {pick:edit.owner.pick});
+        return edit.done;
+      }
+
+      function submitCanvasText(edit, intent) {
+        edit.submitted = true;
+        edit.pending++;
+        editor.readOnly = true;
+        return enqueueMutation(async () => {
+          try {
+            if (canvasTextEdit !== edit) return;
+            const latest = edit.latest;
+            if (edit.version !== editVersion || !editorMatchesText(editor.value, snapshot.text) ||
+                latest.draft_revision !== snapshot.draft_revision || latest.draft_sha256 !== snapshot.draft_sha256)
+              throw new Error("草稿已变化，请重新选择文本。");
+            intent.editing_from = edit.owner.preview_revision;
+            const body = await postInspectorEdit(edit.owner.marker, latest.revision, latest, intent);
+            edit.latest = body.preview;
+            paint(body, edit.version);
+            sourceDiff.textContent = body.source_patch.diff;
+            edit.failed = false;
+          } catch (error) {
+            edit.failed = true;
+            showError(error);
+          } finally {
+            edit.pending -= 1;
+            if (edit.pending === 0) editor.readOnly = inspectorApplying;
+          }
+        });
+      }
+
+      function endCanvasText(edit, nextMarker, showDiff) {
+        if (edit.ending) return;
+        edit.ending = true;
+        edit.nextMarker = nextMarker;
+        enqueueMutation(() => {
+          if (canvasTextEdit !== edit) return;
+          canvasTextEdit = null;
+          if (edit.submitted && edit.version === editVersion) {
+            // Formatting inserts inline elements, so later objects can have different marker numbers.
+            const next = preview.source_map[edit.nextMarker], owner = preview.source_map[edit.owner.marker];
+            restoreMarker = null;
+            if (next?.slide === requestedSlide && owner && next.editor_start != null) {
+              const offset = next.editor_start + (next.editor_start > owner.editor_start ? editor.value.length - edit.sourceLength : 0);
+              restoreMarker = Object.values(edit.latest.source_map).find(
+                item => item.editor_start === offset && item.tag === next.tag && item.slide === next.slide)?.marker;
+            }
+            restoreHandle = null;
+            updatePreview({preview:edit.latest});
+            clearInspector();
+            if (showDiff && !edit.failed) selectPanel("patch");
+          }
+          edit.resolve?.(!edit.failed);
+        });
+      }
+
       async function applyInspector(intent, selection = selected, fromStaged = false) {
         if (!selection || !snapshot) return;
         if (inspectorApplying) return;
+        if (canvasTextEdit && !await finishCanvasText()) return;
         if (stagedInspector && !fromStaged) {
           requireAppliedInspector("编辑其他对象");
           return;
@@ -1305,16 +1448,7 @@ INDEX_HTML = r"""<!doctype html>
               snapshot.draft_sha256 !== chosen.draft_sha256 ||
               !preview || preview.revision !== chosen.preview_revision || preview.status !== "CURRENT"
             ) throw new Error("当前选择已过期，请刷新预览并重新选择对象。");
-            const response = await api("/api/inspector/apply", {
-              method: "POST",
-              body: JSON.stringify({
-                marker: chosen.marker,
-                preview_revision: chosen.preview_revision,
-                draft_revision: chosen.draft_revision,
-                draft_sha256: chosen.draft_sha256,
-                intent,
-              }),
-            });
+            const response = await postInspectorEdit(chosen.marker, chosen.preview_revision, chosen, intent);
             paint(response, version);
             return response;
           });
@@ -1323,17 +1457,21 @@ INDEX_HTML = r"""<!doctype html>
             return;
           }
           if (fromStaged) stagedInspector = null;
+          const moved = intent.kind === "move" && updateMovedPreview(body, chosen);
           if (body.source_patch) {
             sourceDiff.textContent = body.source_patch.diff;
-            restoreMarker = intent.kind === "delete" ? null : chosen.marker;
-            restoreHandle = intent.kind === "resize" ? intent.handle : intent.kind === "rotate" ? "rotate" : null;
-            selectPanel("patch");
+            if (intent.kind !== "move" && intent.kind !== "page-background") selectPanel("patch");
           }
-          updatePreview(body);
-          clearInspector("修改已应用到草稿。");
+          if (!moved) {
+            restoreMarker = body.source_patch && intent.kind !== "delete" ? chosen.marker : null;
+            restoreHandle = intent.kind === "resize" ? intent.handle : intent.kind === "rotate" ? "rotate" : null;
+            updatePreview(body);
+            clearInspector("修改已应用到草稿。");
+          }
           message.textContent = body.source_patch && body.source_patch.local_override
             ? "已将样式应用到当前对象。"
             : "修改已应用到草稿。";
+          return moved;
         } catch (error) { showError(error); }
         finally {
           if (fromStaged) {
@@ -1372,9 +1510,10 @@ INDEX_HTML = r"""<!doctype html>
           return;
         }
         if (event.data.type === "move") {
-          if (selected && event.data.marker === selected.marker && event.data.pick === selected.pick) {
-            await applyInspector({kind: "move", dx: event.data.dx, dy: event.data.dy});
-          }
+          const {marker, pick, dx, dy, renderRevision} = event.data;
+          const applied = selected && selected.marker === marker && selected.pick === pick &&
+            await applyInspector({kind: "move", dx, dy});
+          if (!applied) tellCanvas("move-rejected", {fromRevision: renderRevision, pick});
           return;
         }
         if (event.data.type === "resize" || event.data.type === "rotate") {
@@ -1387,18 +1526,37 @@ INDEX_HTML = r"""<!doctype html>
           return;
         }
         if (event.data.type === "text-format-state") {
-          if (selected?.marker === event.data.marker && selected.pick === event.data.pick) {
-            textFormatTools.hidden = !event.data.editing;
+          const edit = canvasTextEdit;
+          if (!event.data.editing && edit?.owner.marker === event.data.marker && edit.owner.pick === event.data.pick) {
+            textFormatTools.hidden = true;
+            paintFooterSelection();
+            endCanvasText(edit, event.data.nextMarker, event.data.showDiff);
+          } else if (event.data.editing && selected?.marker === event.data.marker && selected.pick === event.data.pick) {
+            if (!edit) {
+              if (!requireAppliedInspector("编辑画布文字")) { tellCanvas("cancel-text-edit"); return; }
+              paintFooterSelection(true);
+              canvasTextEdit = {owner:selected, latest:preview, sourceLength:editor.value.length, version:editVersion, pending:0};
+            }
+            canvasTextEdit.modified = event.data.modified;
+            textFormatTools.hidden = false;
             for (const button of textFormatTools.querySelectorAll("[aria-pressed]"))
               button.setAttribute("aria-pressed", String(!!event.data[button.dataset.format]));
           }
           return;
         }
+        if (event.data.type === "text-finish-blocked") {
+          const edit = canvasTextEdit;
+          if (edit?.owner.marker === event.data.marker && edit.owner.pick === event.data.pick) {
+            edit.resolve?.(false);
+            edit.done = null;
+          }
+          return;
+        }
         if (event.data.type === "direct-text") {
-          if (selected?.textEditable && event.data.marker === selected.marker &&
-              event.data.pick === selected.pick) {
-            if (Array.isArray(event.data.content)) await applyInspector({kind: "rich-text", content: event.data.content});
-            else if (typeof event.data.value === "string") await applyInspector({kind: "text", value: event.data.value});
+          const edit = canvasTextEdit;
+          if (!edit?.ending && edit?.owner.textEditable && event.data.marker === edit.owner.marker && event.data.pick === edit.owner.pick) {
+            if (Array.isArray(event.data.content)) submitCanvasText(edit, {kind:"rich-text", content:event.data.content});
+            else if (typeof event.data.value === "string") submitCanvasText(edit, {kind:"text", value:event.data.value});
           }
           return;
         }
@@ -1425,6 +1583,10 @@ INDEX_HTML = r"""<!doctype html>
           message.textContent = event.data.message || "此几何修改无法应用。";
           return;
         }
+        if (canvasTextEdit?.ending && canvasTextEdit.submitted && ["clear", "selection"].includes(event.data.type)) {
+          canvasTextEdit.nextMarker = event.data.marker || null;
+          return;
+        }
         if (event.data.type === "clear") {
           if (stagedInspector && selected) {
             inspectorHint && (inspectorHint.textContent = "请先应用当前字段修改，或点击取消后清除所选对象。");
@@ -1443,7 +1605,9 @@ INDEX_HTML = r"""<!doctype html>
           tellCanvas("reselect", {marker: selected.marker});
           return;
         }
-        if (!stagedInspector) clearInspector("正在核对所选对象…");
+        if (!stagedInspector && (selected?.marker !== event.data.marker || selected.pick !== event.data.pick)) {
+          clearInspector("正在核对所选对象…");
+        }
         if (preview.status !== "CURRENT") {
           tellCanvas("selection-result", {pick: event.data.pick, movable: false, resizable: false, rotatable: false, angle: 0});
           return;
@@ -1460,7 +1624,7 @@ INDEX_HTML = r"""<!doctype html>
             method: "POST",
             body: JSON.stringify(Object.assign({
               marker: event.data.marker,
-              computed: {text: event.data.text, styles: event.data.styles},
+              computed: {text: event.data.text, styles: event.data.styles, inline_text_children: event.data.inline_text_children},
               matched_styles: event.data.matched_styles,
             }, identity)),
           });
@@ -1498,7 +1662,9 @@ INDEX_HTML = r"""<!doctype html>
 
       async function load() {
         try {
-          paint(await api("/api/session"));
+          const session = await api("/api/session");
+          paint(session);
+          enableWorkspaceResizing(session.workspace_layout || {});
           await refreshPreview();
         } catch (error) { showError(error); fileState("ERROR"); }
       }
@@ -1508,7 +1674,10 @@ INDEX_HTML = r"""<!doctype html>
         fileState("DIRTY");
         activeLine = 0;
         queueSourcePaint();
-        if (snapshot) paintWorkflow(snapshot, false);
+        if (snapshot) {
+          paintWorkflow(snapshot, false);
+          paintDiagnostics(snapshot, false);
+        }
         build.disabled = true;
         paintPreviewState({status: "STALE"});
         clearInspector("源代码已修改，预览刷新后可重新选择对象。");
@@ -1520,7 +1689,7 @@ INDEX_HTML = r"""<!doctype html>
       applyTextButton.addEventListener("click", () => applyInspector({kind: "text", value: inspectorText.value}));
 
       check.addEventListener("click", async () => {
-        if (!requireAppliedInspector("检查草稿")) return;
+        if (!requireAppliedInspector("检查草稿") || !await finishCanvasText()) return;
         check.disabled = true;
         badge("workflow-check", "检查中", "busy");
         if (previewTimer) clearTimeout(previewTimer);
@@ -1543,31 +1712,38 @@ INDEX_HTML = r"""<!doctype html>
       });
 
       build.addEventListener("click", async () => {
-        if (!requireAppliedInspector("构建版本")) return;
+        if (!requireAppliedInspector("导出 PPTX") || !await finishCanvasText()) return;
         build.disabled = true;
-        badge("workflow-build", "正在构建", "busy");
+        badge("workflow-build", "正在导出 PPTX", "busy");
         try {
           await enqueueMutation(async () => {
-            const body = await api("/api/build", {method: "POST", body: JSON.stringify({})});
+            const accepted = await api("/api/build", {method: "POST", body: JSON.stringify({background: true})});
+            const target = accepted.build.target_pptx;
+            let progress = accepted.build;
+            while (progress.status === "BUILDING" && progress.target_pptx === target) {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              progress = (await api("/api/build")).build;
+            }
+            const body = await api("/api/session");
             paint(body);
-            selectPanel(body.build?.artifact_pair_complete ? "build" : "diagnostics");
+            const exported = body.document.build_records.some(record => record.target_pptx === target && record.artifact_pair_complete);
+            selectPanel(exported ? "build" : "diagnostics");
           });
         } catch (error) {
           showError(error);
-          badge("workflow-build", "构建失败", "error");
+          badge("workflow-build", "导出失败", "error");
         }
       });
       refreshPreviewButton.addEventListener("click", refreshPreview);
 
-      save.addEventListener("click", async () => {
-        if (!requireAppliedInspector("保存草稿")) return;
-        if (!snapshot) return;
+      async function saveDocument() {
+        if (!requireAppliedInspector("保存草稿") || !await finishCanvasText() || !snapshot) return false;
         fileState("SAVING");
         save.disabled = true;
         if (previewTimer) clearTimeout(previewTimer);
         previewTimer = null;
         try {
-          await enqueueMutation(async () => {
+          return await enqueueMutation(async () => {
             const version = editVersion;
             const body = await api("/api/save", {
               method: "POST",
@@ -1576,14 +1752,17 @@ INDEX_HTML = r"""<!doctype html>
             paint(body, version);
             if (version !== editVersion) paintPreviewState({status: "STALE"});
             if (body.preview && body.preview.status === "STALE") schedulePreview();
+            return version === editVersion && body.document.state === "SAVED";
           });
         }
-        catch (error) { showError(error); }
+        catch (error) { showError(error); return false; }
         finally { save.disabled = false; }
-      });
+      }
+      save.addEventListener("click", saveDocument);
+      window.yemuSaveDocument = saveDocument;
 
       recover.addEventListener("click", async () => {
-        if (!requireAppliedInspector("恢复草稿")) return;
+        if (!requireAppliedInspector("恢复草稿") || !await finishCanvasText()) return;
         if (previewTimer) clearTimeout(previewTimer);
         previewTimer = null;
         try {
@@ -1608,6 +1787,8 @@ INDEX_HTML = r"""<!doctype html>
 """
 
 
+_icon = files(__package__).joinpath("assets", "yemu-html-64.png").read_bytes()
+INDEX_HTML = INDEX_HTML.replace("__YEMU_ICON__", "data:image/png;base64," + b64encode(_icon).decode("ascii"))
 INDEX_HTML = INDEX_HTML.replace("/* WORKSPACE_CONTROLS */", files(__package__).joinpath("workbench_workspace.js").read_text(encoding="utf-8"))
 
 __all__ = ["INDEX_HTML"]

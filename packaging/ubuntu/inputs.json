@@ -1,0 +1,74 @@
+{
+  "python.tar.gz": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only.tar.gz",
+    "sha256": "ed82eead6b80ced86c75b6c7ecaa204e2dc4cb5b780eea0475f68414595afe55"
+  },
+  "node.tar.xz": {
+    "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz",
+    "sha256": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
+  },
+  "officecli-linux-x64": {
+    "url": "https://github.com/iOfficeAI/OfficeCLI/releases/download/v1.0.151/officecli-linux-x64",
+    "sha256": "8e2512234ae1111e51ad3a9fadbdeca266adfa7f683773469aa45b83fe06dc7f"
+  },
+  "officecli-LICENSE": {
+    "url": "https://raw.githubusercontent.com/iOfficeAI/OfficeCLI/v1.0.151/LICENSE",
+    "sha256": "7e282402a5a6db33995fe638bb3fe79013f9884d8f7d15a42e481c1e86aadda1"
+  },
+  "chrome-linux.zip": {
+    "url": "https://storage.googleapis.com/chromium-browser-snapshots/Linux_x64/1654422/chrome-linux.zip",
+    "sha256": "b5365e68c6d8ce9eaabfabbeb4c43190304d0c8646af0da5e72952a2dbbcb6d5"
+  },
+  "chromium-LICENSE": {
+    "url": "https://raw.githubusercontent.com/chromium/chromium/98eea1581360a658c6f71d4f76150290435fe0aa/LICENSE",
+    "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b"
+  },
+  "fonts.deb": {
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1build1_all.deb",
+    "sha256": "be378a571b8f49b4b9146f7d13b31990950d35ee3e0bf1999f554c3ed5670dc0"
+  },
+  "wheels/cssselect2-0.10.1-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/bd/59/6b1daa3b94de8970e2a2787ba73616c2d0675d2f948ef4cad8bef7f21bc6/cssselect2-0.10.1-py3-none-any.whl",
+    "sha256": "25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868"
+  },
+  "wheels/greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": {
+    "url": "https://files.pythonhosted.org/packages/66/6a/1594f3869c57c149abdb380492529e04d4c0229b5e4d79572c5bd0aaa673/greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1"
+  },
+  "wheels/lxml-6.2.1-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl": {
+    "url": "https://files.pythonhosted.org/packages/34/63/2a5d801dd93a07a04e68fa90dd6ea666c4137607600bc2f4cd341f6be1d0/lxml-6.2.1-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "0871dd64bfd2e230a8ed6d05edcd94add024f8449f973a19dfec53708917ffc8"
+  },
+  "wheels/pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl": {
+    "url": "https://files.pythonhosted.org/packages/e6/99/fdf65cc539e266ab93546c261bdf98411fe165c6e4e13f9dbf597097192b/pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+  },
+  "wheels/playwright-1.62.0-py3-none-manylinux1_x86_64.whl": {
+    "url": "https://files.pythonhosted.org/packages/43/6b/b24aebc2b04bffcb342bccf96e287c78b363e1615bed5cea97500cc0393a/playwright-1.62.0-py3-none-manylinux1_x86_64.whl",
+    "sha256": "ba33bae6a13b3d9d354c751cb618af357d20fe1d57767cbcce52079bbef17ad3"
+  },
+  "wheels/pyee-13.0.1-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/a0/c4/b4d4827c93ef43c01f599ef31453ccc1c132b353284fc6c87d535c233129/pyee-13.0.1-py3-none-any.whl",
+    "sha256": "af2f8fede4171ef667dfded53f96e2ed0d6e6bd7ee3bb46437f77e3b57689228"
+  },
+  "wheels/tinycss2-1.5.1-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/60/45/c7b5c3168458db837e8ceab06dc77824e18202679d0463f0e8f002143a97/tinycss2-1.5.1-py3-none-any.whl",
+    "sha256": "3415ba0f5839c062696996998176c4a3751d18b7edaaeeb658c9ce21ec150661"
+  },
+  "wheels/typing_extensions-4.16.0-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+    "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+  },
+  "wheels/webencodings-0.6.1-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/77/c6/040cbc72480d789a5f40d63fb484d3106554c4dfa2d2b70ad5022057750f/webencodings-0.6.1-py3-none-any.whl",
+    "sha256": "7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b"
+  },
+  "python-notices.tar.zst": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-pgo%2Blto-full.tar.zst",
+    "sha256": "43ff94f45a5a4389e2ca457f39dfca384005cc212e502f854bee7e349c8eccd2"
+  },
+  "chromium-notices.zip": {
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.0/linux64/chrome-linux64.zip",
+    "sha256": "5b74e068795d9433f3de3dbde1bd01b5c16c5d2716689b13b10eb027e7d5f4fa"
+  }
+}

@@ -51,6 +51,20 @@ def test_the_measurement_module_has_no_input_size_cap() -> None:
 
 
 @pytest.mark.asyncio
+async def test_grid_text_offset_is_measured_in_its_authored_column(tmp_path: Path) -> None:
+    html = tmp_path / "grid.html"
+    html.write_text("""<style>
+        * { margin:0 } .slide { width:1920px; height:1080px; display:none }
+        .slide.active { display:grid; grid-template-columns:1fr 1fr }
+        </style><section class="slide active"><p>Cover</p></section>
+        <section class="slide"><p>Neighbor</p><p style="position:relative;left:24px;top:16px">Moved</p></section>""",
+        encoding="utf-8")
+    slides = await measurement.extract_measurements(str(html), officecli_mode=True)
+    positions = {el["text"]: (el["x"], el["y"]) for el in slides[1]["elements"]}
+    assert positions == {"Neighbor": (0, 0), "Moved": (984, 16)}
+
+
+@pytest.mark.asyncio
 async def test_author_html_far_over_the_old_cap_is_measured(tmp_path: Path) -> None:
     """An 11 MB Author deck measures; the old 10 MB cap rejected it outright."""
     # A body comment outside .slide is not painted, so the measurement result is

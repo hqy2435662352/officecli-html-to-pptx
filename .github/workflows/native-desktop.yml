@@ -1,0 +1,24 @@
+name: Archived Qt canvas prototype
+
+on:
+  workflow_dispatch:
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qt6-base-dev
+          python -m pip install -e ".[dev]"
+      - name: Build and test the native editor
+        run: |
+          cmake -S desktop -B build/desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DOFFICECLI_DESKTOP_PYTHON="$(command -v python)"
+          cmake --build build/desktop
+          ctest --test-dir build/desktop --output-on-failure
+          python -m pytest -q desktop/tests/test_desktop_worker.py

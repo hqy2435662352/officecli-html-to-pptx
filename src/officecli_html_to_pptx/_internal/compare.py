@@ -13,6 +13,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from ..runtime import chromium_launch_options
+from .slide_layout import SHOW_SLIDE_JS
+
 logger = logging.getLogger(__name__)
 
 SLIDE_WIDTH_PX = 1920
@@ -27,7 +30,7 @@ async def screenshot_html_slides(html_path: Path, out_dir: Path) -> list[Path]:
     screenshots: list[Path] = []
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=True, **chromium_launch_options())
         page = await browser.new_page(
             viewport={"width": SLIDE_WIDTH_PX, "height": SLIDE_HEIGHT_PX},
         )
@@ -45,16 +48,7 @@ async def screenshot_html_slides(html_path: Path, out_dir: Path) -> list[Path]:
             return screenshots
 
         for i in range(slide_count):
-            await page.evaluate(
-                """(idx) => {
-                    document.querySelectorAll('.slide').forEach((s, i) => {
-                        s.style.display = i === idx ? 'flex' : 'none';
-                        if (i === idx) s.classList.add('active');
-                        else s.classList.remove('active');
-                    });
-                }""",
-                i,
-            )
+            await page.evaluate(SHOW_SLIDE_JS, i)
             await page.wait_for_timeout(200)
 
             out_path = out_dir / f"html_slide_{i}.png"
@@ -95,7 +89,7 @@ def pptx_to_pngs(pptx_path: Path, out_dir: Path) -> list[Path]:
         import fitz  # PyMuPDF
     except ImportError:
         logger.error(
-            "PyMuPDF not installed. Run: pip install html-to-pptx[compare]"
+            "PyMuPDF not installed. Run: pip install officecli-html-to-pptx[compare]"
         )
         return []
 
@@ -122,7 +116,7 @@ def create_comparison(
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
-        logger.error("Pillow not installed. Run: pip install html-to-pptx[compare]")
+        logger.error("Pillow not installed. Run: pip install officecli-html-to-pptx[compare]")
         return []
 
     comparisons: list[Path] = []

@@ -1,0 +1,42 @@
+name: Yemu Ubuntu AMD64 desktop pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the native builder and graphical test display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc curl unzip zstd xvfb xauth dbus-x11 python3-venv python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+          python3 -m venv "$RUNNER_TEMP/build-tools"
+          "$RUNNER_TEMP/build-tools/bin/pip" install uv==0.13.9
+          echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
+      - name: Assemble the locked offline package
+        run: python3 packaging/ubuntu/build.py
+      - name: Verify the archive and run two exports in the packaged editor
+        shell: bash
+        run: |
+          cd dist/desktop
+          sha256sum -c ./*.sha256
+          target="$RUNNER_TEMP/桌面 程序"
+          mkdir -p "$target"
+          tar -xzf ./*.tar.gz -C "$target"
+          app=("$target"/Yemu-*amd64)
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 -I "$GITHUB_WORKSPACE/packaging/ubuntu/smoke.py" "${app[0]}" "$RUNNER_TEMP/桌面验收"
+          cat "$RUNNER_TEMP/桌面验收/result.json"
+      - name: Retain the pilot for private repository testers
+        if: ${{ github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemu-ubuntu-amd64-pilot
+          path: dist/desktop/
+          retention-days: 7
+          compression-level: 0

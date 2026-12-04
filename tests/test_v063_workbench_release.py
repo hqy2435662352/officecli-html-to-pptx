@@ -37,7 +37,8 @@ def installed_cli_and_package() -> tuple[Path, Path | None]:
 
 
 @pytest.fixture
-def installed_editor(tmp_path):
+def installed_editor(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     command, package = installed_cli_and_package()
     if package is not None:
         corpus = package / "assets" / "v0_6_3" / "public_corpus.html"
@@ -120,11 +121,11 @@ def test_installed_workbench_layout_and_chart_projection(installed_editor, tmp_p
         expect(page.get_by_role("tablist", name="下方面板")).to_be_visible()
         expect(page.locator("#footer-preview")).to_contain_text("预览已同步")
         expect(page.locator("#save")).to_be_visible()
-        expect(page.locator("#save")).to_contain_text("保存")
+        expect(page.locator("#save")).to_contain_text("保存 HTML")
         expect(page.locator("#undo")).to_be_visible()
         expect(page.locator("#redo")).to_be_visible()
         expect(page.locator("#check")).to_contain_text("检查")
-        expect(page.locator("#build")).to_contain_text("构建新版本")
+        expect(page.get_by_role("button", name="导出 PPTX", exact=True)).to_be_visible()
 
         layout = page.evaluate("""() => {
           const rect = selector => {
@@ -236,6 +237,60 @@ def test_installed_workbench_layout_and_chart_projection(installed_editor, tmp_p
         page.close()
 
 
+def test_workspace_dividers_resize_restore_and_keep_the_document_clean(installed_editor):
+    browser, url, source = installed_editor
+    original = source.read_bytes()
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.goto(url)
+        expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT")
+        assert page.locator(".topbar").bounding_box()["height"] <= 40
+        expected = {}
+        for pane, dx, dy in (("rail", 82, 0), ("inspector", -64, 0), ("dock", 0, -90)):
+            divider = page.locator(f"#{pane}-divider")
+            size = int(divider.get_attribute("aria-valuenow"))
+            box = divider.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + dx, y + dy, steps=8)
+            with page.expect_response("**/api/workspace/layout") as response:
+                page.mouse.up()
+            assert response.value.ok
+            expected[pane] = size + abs(dx or dy)
+            expect(divider).to_have_attribute("aria-valuenow", str(expected[pane]))
+        page.locator("#tab-diagnostics").click()
+        expect(page.locator("#dock-divider")).to_have_attribute("aria-valuenow", str(expected["dock"]))
+        page.locator("#dock-toggle").click()
+        expect(page.locator("#dock-divider")).to_be_hidden()
+        page.locator("#tab-source").click()
+        page.locator("#rail-toggle").click()
+        expect(page.locator("#rail-divider")).to_be_hidden()
+        page.locator("#rail-toggle").click()
+        page.reload()
+        for pane, size in expected.items():
+            expect(page.locator(f"#{pane}-divider")).to_have_attribute("aria-valuenow", str(size))
+        page.set_viewport_size({"width": 820, "height": 620})
+        assert page.locator("#preview-panel").bounding_box()["width"] >= 259
+        assert page.locator("#canvas-viewport").bounding_box()["height"] >= 149
+        page.set_viewport_size({"width": 1440, "height": 900})
+        dock = page.locator("#dock-divider")
+        with page.expect_response("**/api/workspace/layout"):
+            dock.press("ArrowUp")
+        expect(dock).to_have_attribute("aria-valuenow", str(expected["dock"] + 16))
+        with page.expect_response("**/api/workspace/layout"):
+            dock.dblclick()
+        expect(dock).to_have_attribute("aria-valuenow", "208")
+        expect(page.locator("#file-state")).to_have_text("已保存")
+        assert source.read_bytes() == original
+        page.set_viewport_size({"width": 390, "height": 740})
+        expect(page.locator("#rail-divider")).to_be_hidden()
+        expect(page.locator("#inspector-divider")).to_be_hidden()
+        expect(dock).to_be_visible()
+    finally:
+        page.close()
+
+
 def test_built_artifact_actions_and_shortcuts(installed_editor, tmp_path):
     browser, url, _source = installed_editor
     page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -255,6 +310,7 @@ def test_built_artifact_actions_and_shortcuts(installed_editor, tmp_path):
         body = response.json()
         body["document"]["build_records"] = [record]
         body["document"]["build"] = record
+        body["recovery"] = {"available": True}
         route.fulfill(response=response, json=body)
 
     def record_action(route):
@@ -308,6 +364,10 @@ def test_built_artifact_actions_and_shortcuts(installed_editor, tmp_path):
         assert len(actions) == 7
         assert [item["action"] for item in actions] == ["open", "open", "reveal", "open", "open", "reveal", "open"]
         assert all(item["target_pptx"] == target for item in actions)
+        expect(page.locator("#recover")).to_be_visible()
+        for width in (360, 1024):
+            page.set_viewport_size({"width": width, "height": 768})
+            expect(page.get_by_role("button", name="导出 PPTX", exact=True)).to_be_in_viewport(ratio=1)
     finally:
         page.close()
 

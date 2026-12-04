@@ -1,0 +1,53 @@
+name: Yemu macOS Apple Silicon pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/yemu-macos-build
+          key: yemu-macos-arm64-${{ hashFiles('packaging/macos/inputs.json') }}
+      - name: Build the native app and disk image
+        run: python packaging/macos/build.py
+      - name: Mount the DMG, launch the editor, save and export offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(dist/desktop/*-macos-arm64.dmg)
+          python -u packaging/macos/smoke.py "${images[0]}" "$RUNNER_TEMP/yemu-check"
+      - name: Retain the tested private DMG
+        if: ${{ github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemu-macos-arm64-pilot
+          path: |
+            dist/desktop/*-macos-arm64.dmg
+            dist/desktop/*-macos-arm64.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Retain the export evidence
+        if: ${{ github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemu-macos-arm64-check
+          path: |
+            ${{ runner.temp }}/yemu-check/result.json
+            ${{ runner.temp }}/yemu-check/试用 稿件/.officecli-workbench/*-r*.pptx
+            ${{ runner.temp }}/yemu-check/试用 稿件/.officecli-workbench/*.evidence/result.json
+            ${{ runner.temp }}/yemu-check/试用 稿件/.officecli-workbench/*.evidence/comparisons/*.png
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

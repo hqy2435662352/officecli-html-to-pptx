@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OfficeCLI Slides (Qt Prototype)
+Name[zh_CN]=OfficeCLI 幻灯片（Qt 探索原型）
+Comment=Archived native canvas experiment
+Comment[zh_CN]=已归档的 Qt 原生画布探索
+Exec="@CMAKE_INSTALL_FULL_BINDIR@/officecli-slides" %f
+Icon=x-office-presentation
+Terminal=false
+Categories=Office;Presentation;

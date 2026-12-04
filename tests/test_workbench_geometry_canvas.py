@@ -297,6 +297,8 @@ def test_fixed_zoom_uses_authored_legacy_canvas_size(editor):
         page.locator("#canvas-zoom").select_option(zoom)
         expect(frame.locator("body")).to_have_css("transform", f"matrix({scale}, 0, 0, {scale}, 0, 0)")
     obj = select_object(frame, "title")
+    # At 100% the handle is clipped by the outer workspace until the user scrolls it into view.
+    page.locator("#canvas-viewport").evaluate("pane => pane.scrollTo(pane.scrollWidth, pane.scrollHeight)")
     resize(page, frame, 20, 10)
     expect(obj).to_have_css("width", "540px")
     expect(obj).to_have_css("height", "120px")

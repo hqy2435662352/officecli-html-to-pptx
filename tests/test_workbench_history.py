@@ -353,6 +353,27 @@ def test_inspector_text_edit_preserves_draft_when_source_changes_on_disk(tmp_pat
         session.close()
 
 
+def test_inline_edit_cannot_continue_on_a_reassigned_marker(tmp_path):
+    source = tmp_path / "slides.html"
+    source.write_text('<section class="slide"><div id="first">一</div><p id="second">二</p></section>')
+    session = WorkbenchSession.open(source, recovery_root=tmp_path / "recovery")
+    session.start()
+    try:
+        preview, first = _select(session, element_id="first")
+        origin = preview["revision"]
+        marker = first["marker"]
+        cleared = session.apply_inspector(marker, origin, *_current(session),
+                                          {"kind": "text", "value": "", "editing_from": origin})["preview"]
+        assert cleared["source_map"][marker]["attributes"]["id"] == "second"
+        with pytest.raises(WorkbenchError) as error:
+            session.apply_inspector(marker, cleared["revision"], *_current(session),
+                                    {"kind": "rich-text", "content": ["错误目标"], "editing_from": origin})
+        assert error.value.code == "stale_preview"
+        assert '<p id="second">二</p>' in session.document.text
+    finally:
+        session.close()
+
+
 def test_history_keeps_a_compact_small_edit_and_the_latest_oversized_edit(tmp_path: Path) -> None:
     source = tmp_path / "author.html"
     original = HTML + "<!--" + ("x" * 1024 * 1024) + "-->"

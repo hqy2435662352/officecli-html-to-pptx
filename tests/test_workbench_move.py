@@ -226,5 +226,197 @@ def test_external_change_during_drag_cancels_pointerup(editor):
     page.mouse.up()
     expect(page.locator("#state")).to_have_text("CONFLICT")
     expect(page.locator("#message")).to_contain_text("source changed")
+    expect(title).to_have_css("left", "120px")
+    assert title.bounding_box() == pytest.approx(rect, abs=.1)
     assert page.locator("#editor").input_value() == SOURCE
     assert source.read_text(encoding="utf-8").endswith("<!-- external -->")
+
+
+def test_drag_auto_layout_text_keeps_siblings_and_saves_only_on_request(editor):
+    browser, url, source = editor
+    original_disk = source.read_bytes()
+    demo = (Path(__file__).parents[1] / "examples/demo.html").read_text(encoding="utf-8")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.goto(url)
+        expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT")
+        page.locator("#editor").fill(demo)
+        expect(page.locator("#slide-count")).to_have_text("5")
+        page.locator("#slide-picker").select_option("2")
+        frame = page.frame_locator("#preview-frame")
+        text = frame.locator(".slide-content .column p").first
+        neighbor = frame.locator(".slide-content .column p").nth(1)
+        heading = frame.locator(".slide-content .column h3").first
+        expect(text).to_be_visible()
+        before, other, above = (node.bounding_box() for node in (text, neighbor, heading))
+        x, y = round(before["x"] + 8), round(before["y"] + 6)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 36, y + 18, steps=6)
+        page.mouse.up()
+        expect(page.locator("#source-diff")).to_contain_text("left:")
+        expect(text).to_have_css("position", "relative")
+        after = text.bounding_box()
+        assert after == pytest.approx({**before, "x": before["x"] + 36, "y": before["y"] + 18}, abs=0.7)
+        assert neighbor.bounding_box() == pytest.approx(other, abs=0.1)
+        assert heading.bounding_box() == pytest.approx(above, abs=0.1)
+        edited = page.locator("#editor").input_value()
+        assert source.read_bytes() == original_disk
+        page.locator("#undo").click()
+        expect(page.locator("#editor")).to_have_value(demo)
+        page.locator("#redo").click()
+        expect(page.locator("#editor")).to_have_value(edited)
+        page.locator("#save").click()
+        expect(page.locator("#state")).to_have_text("SAVED")
+        assert source.read_text(encoding="utf-8") == edited
+    finally:
+        page.close()
+
+
+def test_rich_grid_text_drags_by_text_or_border_and_can_cancel(editor):
+    browser, url, source = editor
+    html = """<!doctype html><html><head><style>
+    .slide { display:grid; grid-template-columns:1fr 1fr; align-items:center; width:1920px; height:1080px; }
+    p { position:relative; left:6px; top:10px; margin:40px; font:44px sans-serif; }
+    </style></head><body><section class="slide">
+    <div><p>Grid <strong>formatted</strong> title</p></div><p>Other column</p>
+    </section></body></html>"""
+    page = browser.new_page(viewport={"width": 1680, "height": 1000})
+    try:
+        page.goto(url)
+        expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT")
+        code = page.locator("#editor")
+        code.fill(html)
+        frame = page.frame_locator("#preview-frame")
+        box = frame.locator("div > p")
+        word = box.locator("strong")
+        expect(word).to_be_visible()
+        page.locator("#save").click()
+        expect(page.locator("#state")).to_have_text("SAVED")
+        page.locator("#canvas-zoom").select_option("0.5")
+        page.locator("#dock-toggle").click()
+        word.dblclick()
+        expect(box).to_have_attribute("contenteditable", "true")
+        expect(page.locator("#footer-selection")).to_contain_text("点「完成」后可拖动")
+        page.locator('[data-format="apply"]').click()
+        expect(box).not_to_have_attribute("contenteditable", "true")
+        before = box.bounding_box()
+        neighbor = frame.locator("section > p")
+        other = neighbor.bounding_box()
+        run = word.bounding_box()
+        x, y = round(run["x"] + run["width"]/2), round(run["y"] + run["height"]/2)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 24, y - 12, steps=4)
+        assert box.bounding_box() == pytest.approx({**before, "x": before["x"] + 24, "y": before["y"] - 12}, abs=0.6)
+        assert neighbor.bounding_box() == pytest.approx(other, abs=0.1)
+        assert code.input_value() == html
+        page.keyboard.press("Escape")
+        page.mouse.up()
+        assert box.bounding_box() == pytest.approx(before, abs=0.15)
+        assert code.input_value() == html
+
+        # Grab the outside of the selection outline, where there is no text to hit.
+        x, y = round(before["x"]) - 2, round(before["y"] + before["height"]/2)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 24, y - 12, steps=4)
+        page.mouse.up()
+        expected = html.replace("<p>Grid", '<p style="left: 54px; top: -14px">Grid')
+        expect(code).to_have_value(expected)
+        expect(page.locator("#dock-toggle")).to_have_attribute("aria-expanded", "false")
+        expect(box).to_be_focused()
+        page.keyboard.press("ArrowLeft")
+        expect(code).to_have_value(expected.replace("left: 54px", "left: 53px"))
+        assert source.read_text(encoding="utf-8") == html
+    finally:
+        page.close()
+
+
+def test_drop_keeps_text_canvas_thumbnails_and_inspector_visible(editor):
+    browser, url, source = editor
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(url)
+    demo = (Path(__file__).parents[1] / "examples/demo.html").read_text(encoding="utf-8")
+    expect(page.locator("#preview-status")).to_have_attribute("data-status", "CURRENT")
+    page.locator("#editor").fill(demo)
+    frame = page.frame_locator("#preview-frame")
+    title = frame.locator(".slide-title h1")
+    thumbs = page.locator("#slide-rail iframe")
+    expect(thumbs).to_have_count(5)
+    title.click()
+    expect(page.locator("#selection-status")).to_contain_text("可移动")
+    page.locator("#inspector-appearance > summary").click()
+    expect(page.locator("#inspector-appearance")).not_to_have_attribute("open", "")
+    for iframe in [page.locator("#preview-frame"), *thumbs.all()]:
+        iframe.content_frame.locator("body").evaluate("() => { window.originalDocument = document }")
+    page.evaluate("""() => {
+      const chip = document.querySelector('#selected-chip');
+      window.emptySelections = 0;
+      new MutationObserver(() => { if (chip.textContent === '未选择') window.emptySelections++; })
+        .observe(chip, {childList:true, subtree:true});
+    }""")
+    # Hold the real draft request so both sides of the acknowledgement are observable.
+    pending = []
+    page.route("**/api/inspector/apply", lambda route: pending.append(route))
+    rect = title.bounding_box()
+    x, y = round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x - 48, y - 30, steps=5)
+    dropped = title.bounding_box()
+    assert (dropped["x"], dropped["y"]) == pytest.approx((rect["x"] - 48, rect["y"] - 30), abs=.55)
+    with page.expect_request("**/api/inspector/apply"):
+        page.mouse.up()
+    title.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    during = title.bounding_box()
+    pending.pop().continue_()
+    assert during == pytest.approx(dropped, abs=.1)
+    expect(title).to_have_attribute("style", re.compile("left:"))
+    previous_left = title.evaluate("e => e.style.left")
+    cover_thumbnail = thumbs.first.content_frame.locator(".slide-title h1")
+    expect(cover_thumbnail).to_have_css("left", previous_left)
+    assert title.bounding_box() == pytest.approx(dropped, abs=.1)
+    for iframe in [page.locator("#preview-frame"), *thumbs.all()]:
+        assert iframe.content_frame.locator("body").evaluate("() => window.originalDocument === document")
+    assert page.evaluate("window.emptySelections") == 0
+    expect(page.locator("#inspector-appearance")).not_to_have_attribute("open", "")
+
+    # A reply that arrives after switching pages must update the old slide without taking focus.
+    with page.expect_request("**/api/inspector/apply"):
+        page.mouse.move(x - 48, y - 30)
+        page.mouse.down()
+        page.mouse.move(x - 28, y - 20, steps=3)
+        page.mouse.up()
+    page.locator("#slide-picker").select_option("2")
+    other = frame.locator(".slide-content h2")
+    other.click()
+    expect(page.locator("#selection-status")).to_contain_text("第 2 页")
+    pending.pop().continue_()
+    expect(cover_thumbnail).not_to_have_css("left", previous_left)
+    expect(title).not_to_have_css("left", previous_left)
+    expect(page.locator("#slide-picker")).to_have_value("2")
+    expect(other).to_be_focused()
+    assert source.read_bytes() == FIXTURE.read_bytes()
+    page.close()
+
+
+def test_measured_text_move_verifies_offsets_without_fixed_size(tmp_path):
+    text = """<section class="slide"><div><p id="title"
+        style="position:absolute; left:13px; top:7px; max-width:65%">Box</p></div></section>"""
+    styles = {"display":"block", "position":"absolute", "left":"13px", "top":"7px", "transform":"none"}
+    selected = title_selection(text, tmp_path)
+    result = inspect_move(text, selected, {"styles": styles})
+    assert result["editable"] and not result["resize"]
+    moved = apply_move(text, selected, {"dx": -3, "dy": 0}, {"styles": styles})
+    assert moved["text"] == text.replace("left:13px", "left:10px")
+    for candidate, rendered in [
+        (text, {**styles, "left":"20px"}),
+        (text.replace("<div>", '<div style="transform:scale(2)">'), styles),
+        (text.replace("left:13px", "left:13px !important"), styles),
+        (text.replace("left:13px", "left:10%"), styles),
+    ]:
+        selected = title_selection(candidate, tmp_path)
+        assert not inspect_move(candidate, selected, {"styles": rendered})["editable"]
+        with pytest.raises(ValueError):
+            apply_move(candidate, selected, {"dx": 4, "dy": 4}, {"styles": rendered})

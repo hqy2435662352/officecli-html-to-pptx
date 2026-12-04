@@ -1,4 +1,6 @@
-# officecli-html-to-pptx
+# 页幕 Yemu
+
+编辑 HTML 幻灯片，导出可编辑的 PPTX。
 
 `officecli-html-to-pptx` 0.6.3 builds a new editable PowerPoint deck from
 Contract-checked Author HTML and provides a source-authoritative local
@@ -53,6 +55,20 @@ state without mutation:
 ```bash
 officecli-html-to-pptx doctor --json
 ```
+
+## Offline desktop distribution
+
+Yemu opens a local HTML slide deck in a dedicated desktop window and exports editable PowerPoint files.
+The Ubuntu Desktop 26.04 AMD64 archive uses GTK/WebKit and includes Chinese fonts. Extract the archive
+and double-click `Yemu` to add it to the applications menu.
+
+The Apple Silicon pilot uses AppKit and the system WebKit on macOS 15 and later. Open the DMG, copy
+`Yemu.app` into Applications and copy the sample folder to a writable location. Both pilots include
+Python, OfficeCLI, Node and Chromium for offline editing and export. Linux ARM64 and Windows x64 are
+the next desktop targets. The [packaging guide](DEPLOYMENT.zh-CN.md#浏览器工作台的离线桌面分发) covers installation and acceptance.
+
+The [Qt/C++ canvas prototype](desktop/README.md) is archived as an engineering exploration.
+[ADR 0041](docs/adr/0041-distribute-the-existing-browser-workbench.md) records the decision.
 
 ## Public command
 
@@ -123,9 +139,10 @@ print(finalize_build("deck.evidence").as_dict())
 Open a copy of `tests/fixtures/v06_03_move.html` with `officecli-html-to-pptx workbench`.
 Select the title and drag, or focus it with Tab and nudge with an arrow key.
 Escape or leaving the canvas cancels a drag. Fit and the fixed zoom levels edit in
-slide CSS pixels. Move supports verified, absolutely positioned text, native Shapes
-and data-image Pictures directly on the slide; the Inspector explains read-only
-geometry. A move edits the Draft. Review the focused diff, then Save, Check and
+slide CSS pixels. Drag a text box by its text or selection border. Flow, flex
+and grid text keeps its place in the layout while a local offset moves the
+chosen box. Positioned text with verifiable pixel offsets, fixed native Shapes
+and data-image Pictures also support dragging. Double-click text to edit it. A move edits the Draft. Review the focused diff, then Save, Check and
 Build Revision. The example at 50% zoom moves 80 × 40 slide pixels for a
 40 × 20 screen-pixel drag. Its native title moves from (60, 40) to (100, 60) pt.
 Run `pytest -q tests/test_workbench_move.py` in the active development environment

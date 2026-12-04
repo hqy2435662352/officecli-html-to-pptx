@@ -138,6 +138,38 @@ def test_workbench_cli_emits_one_clean_json_startup_envelope(
     assert "url" in envelope["data"]
 
 
+def test_workspace_sizes_belong_to_the_user_across_documents(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    for index in range(2):
+        source = tmp_path / f"slides-{index}.html"
+        source.write_text("<html>slides</html>", encoding="utf-8")
+        session, startup, thread = _start(source, tmp_path / "recovery")
+        auth = {"token": session.token, "session_id": session.session_id}
+        try:
+            def current():
+                return _request(startup, "GET", "/api/session", token=session.token)[1]
+
+            def save(data):
+                return _request(startup, "POST", "/api/workspace/layout", payload=data, **auth)[0]
+
+            if index == 0:
+                assert current()["workspace_layout"] == {}
+                assert _request(startup, "POST", "/api/workspace/layout", token=session.token,
+                                payload={"pane": "dock", "size": 200})[0] == 401
+                assert save({"pane": "rail", "size": 300}) == 200
+                assert save({"pane": "dock", "size": 240}) == 200
+                for bad in ({"pane": "center", "size": 100}, {"pane": "rail", "size": True}, {"pane": "rail"}):
+                    assert save(bad) == 400
+            else:
+                assert current()["workspace_layout"] == {"rail": 300, "dock": 240}
+                assert save({"pane": "rail", "size": None}) == 200
+                assert current()["workspace_layout"] == {"dock": 240}
+            assert current()["document"]["state"] == "CLEAN"
+            assert source.read_text() == "<html>slides</html>"
+        finally:
+            _stop(session, thread)
+
+
 def test_workbench_http_session_requires_token_and_same_session_mutations(
     tmp_path: Path,
 ) -> None:
@@ -453,6 +485,14 @@ def test_workbench_recovery_is_separate_and_never_auto_committed(tmp_path: Path)
         assert loaded["document"]["state"] == "CLEAN"
         assert loaded["recovery"]["available"] is True
 
+        # Opening the editor immediately refreshes the preview of the saved source.
+        _request(
+            second_startup, "POST", "/api/preview",
+            token=second_startup.token, session_id=second_startup.session_id,
+            payload={"text": original},
+        )
+        assert second.document.recovery_summary()["available"] is True
+
         status, restored = _request(
             second_startup,
             "POST",
@@ -537,10 +577,9 @@ def test_workbench_draft_check_matches_file_check_envelope(
         assert checked["check"]["data"] == file_result.data
         assert checked["check"]["checked_sha256"] == _sha256_bytes(source.read_bytes())
         assert checked["document"]["contract_status"] == "BLOCK"
-        assert checked["check"]["source_navigation"]
-        assert all(
-            item["status"] == "unmapped"
-            for item in checked["check"]["source_navigation"]
+        location, = checked["check"]["source_navigation"]
+        assert (location["status"], location["slides"], location["line"], location["tag"]) == (
+            "mapped", [1], 3, "canvas"
         )
     finally:
         _stop(session, thread)
@@ -792,7 +831,7 @@ def test_workbench_build_revision_uses_fixed_non_overwriting_output_root(
     ]
 
 
-def test_workbench_build_marks_concurrent_draft_edit_stale_without_rebinding_artifact(
+def test_background_build_marks_concurrent_draft_edit_stale_without_rebinding_artifact(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -835,7 +874,6 @@ def test_workbench_build_marks_concurrent_draft_edit_stale_without_rebinding_art
         tmp_path / "recovery",
         output_root=output_root,
     )
-    build_response: list[tuple[int, dict]] = []
     try:
         status, checked = _request(
             startup,
@@ -848,21 +886,15 @@ def test_workbench_build_marks_concurrent_draft_edit_stale_without_rebinding_art
         assert status == 200
         initiating_sha = checked["document"]["source_sha256"]
 
-        request_thread = threading.Thread(
-            target=lambda: build_response.append(
-                _request(
-                    startup,
-                    "POST",
-                    "/api/build",
-                    token=startup.token,
-                    session_id=startup.session_id,
-                    payload={},
-                )
-            ),
-            daemon=True,
-        )
-        request_thread.start()
+        auth = {"token": startup.token, "session_id": startup.session_id}
+        status, accepted = _request(startup, "POST", "/api/build", payload={"background": True}, **auth)
+        assert status == 202
         assert build_started.wait(timeout=5)
+        target = str(output_root / "author-r01.pptx")
+        assert accepted["build"] == {"status": "BUILDING", "target_pptx": target}
+        assert _request(startup, "GET", "/api/build", **auth) == (200, accepted)
+        status, duplicate = _request(startup, "POST", "/api/build", payload={"background": True}, **auth)
+        assert status == 409 and duplicate["build"]["reasons"] == ["BUILDING"]
 
         status, edited = _request(
             startup,
@@ -875,9 +907,15 @@ def test_workbench_build_marks_concurrent_draft_edit_stale_without_rebinding_art
         assert status == 200
         assert edited["document"]["state"] == "DIRTY"
         release_build.set()
-        request_thread.join(timeout=5)
-        assert not request_thread.is_alive()
-        status, built = build_response[0]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            _, progress = _request(startup, "GET", "/api/build", **auth)
+            if progress["build"]["status"] != "BUILDING":
+                break
+            time.sleep(0.01)
+        assert progress["build"] == {"status": "STALE", "target_pptx": target}
+        status, response = _request(startup, "GET", "/api/session", **auth)
+        built = response["document"]
         assert status == 200
         assert built["build"]["status"] == "STALE"
         assert built["build"]["stale"] is True

@@ -59,7 +59,7 @@ from .protocol import (
     result,
 )
 from .runtime import (
-    FORMAL_CHROMIUM_REVISION,
+    required_chromium_revision,
     FORMAL_OFFICECLI_VERSION,
     FORMAL_PLAYWRIGHT_VERSION,
     NODE_TESTED_RANGE,
@@ -230,7 +230,7 @@ def get_capabilities() -> CommandResult:
         "rendering_compatibility": {
             "officecli": f">={FORMAL_OFFICECLI_VERSION}",
             "playwright": FORMAL_PLAYWRIGHT_VERSION,
-            "chromium_revision": FORMAL_CHROMIUM_REVISION,
+            "chromium_revision": required_chromium_revision(),
         },
         "runtime_ranges": {
             "python": PYTHON_TESTED_RANGE,
@@ -253,7 +253,7 @@ def get_capabilities() -> CommandResult:
             "remote_network": False,
             "canvas_move": {
                 "object_kinds": ["text", "shape", "picture"],
-                "scope": "direct slide children with verifiable absolute pixel geometry",
+                "scope": "text boxes with verified local offsets in flow or positioned layouts; fixed native shapes and pictures directly on the slide",
                 "input": ["drag", "arrow_key_nudge"],
                 "save_explicit": True,
             },

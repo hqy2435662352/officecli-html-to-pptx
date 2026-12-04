@@ -28,7 +28,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Mapping, TextIO
+from typing import Any, Callable, Mapping, TextIO
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 import webbrowser
 
@@ -36,6 +36,8 @@ from .application import _diagnostic_from_contract, build_author_html
 from .contract import check_contract_text
 from .protocol import Artifact, CommandResult, Diagnostic, result
 from .workbench_assets import INDEX_HTML
+from .workbench_background import apply_page_background, inspect_page_background
+from .workbench_diagnostics import diagnostic_locations
 from .workbench_move import apply_geometry, apply_move, inspect_move
 from .workbench_inspector import apply_text_patch, inspect_text_selection
 from .workbench_inspector_objects import (
@@ -219,6 +221,52 @@ def _atomic_bytes(path: Path, payload: bytes) -> None:
                 temporary.unlink()
             except FileNotFoundError:
                 pass
+
+
+_LAYOUT_PANES = ("rail", "inspector", "dock")
+
+
+def _layout_directory() -> Path:
+    if state_home := os.environ.get("XDG_STATE_HOME"):
+        root = Path(state_home)
+    elif sys.platform == "win32":
+        root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library/Application Support"
+    else:
+        root = Path.home() / ".local/state"
+    return root / "officecli-slides" / "layout"
+
+
+def _read_workspace_layout() -> dict[str, int]:
+    directory = _layout_directory()
+    sizes = {}
+    for pane in _LAYOUT_PANES:
+        try:
+            size = int((directory / pane).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            continue
+        if 1 <= size <= 65535:
+            sizes[pane] = size
+    return sizes
+
+
+def _save_workspace_size(payload: Any) -> None:
+    if not isinstance(payload, dict) or payload.get("pane") not in _LAYOUT_PANES or "size" not in payload:
+        raise WorkbenchError("invalid_layout", "请选择要调整的工作区面板。")
+    size = payload["size"]
+    if size is not None and (type(size) is not int or not 1 <= size <= 65535):
+        raise WorkbenchError("invalid_layout", "面板尺寸应为有效的正整数像素。")
+    path = _layout_directory() / payload["pane"]
+    try:
+        if size is None:
+            path.unlink(missing_ok=True)
+        else:
+            # Each window updates only the divider the user moved.
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _atomic_bytes(path, str(size).encode("ascii"))
+    except OSError as exc:
+        raise WorkbenchError("layout_write_failed", "无法保存工作区尺寸。") from exc
 
 
 @dataclass(frozen=True)
@@ -409,7 +457,9 @@ class WorkbenchDocument:
         self._last_error = None
         self._state = WorkbenchState.CLEAN if text == self._source_text else WorkbenchState.DIRTY
         try:
-            self._persist_recovery_locked()
+            # An unchanged initial preview must preserve a previous session's recovery.
+            if changed or text != self._source_text:
+                self._persist_recovery_locked()
         except (OSError, UnicodeError, ValueError) as exc:
             # The Draft remains in memory; a recovery write failure is visible
             # instead of being mistaken for a durable recovery.
@@ -568,16 +618,7 @@ class WorkbenchDocument:
                 "result_status": report.status,
                 "stale": False,
                 "diagnostics": check_envelope["diagnostics"],
-                # Source ranges belong to the later Preview/source-map slice.
-                # Until that reliable seam exists, diagnostics remain visible
-                # by Contract source_object but are explicitly unmapped.
-                "source_navigation": [
-                    {
-                        "source_object": item.source_object,
-                        "status": "unmapped",
-                    }
-                    for item in diagnostics
-                ],
+                "source_navigation": diagnostic_locations(self._draft_text, report.diagnostics),
                 "contract": report.as_dict(),
             }
             self._last_error = None
@@ -651,6 +692,11 @@ class WorkbenchDocument:
                 "disk_sha256": disk_sha,
                 "check": check,
             }
+
+    def build_progress(self) -> dict[str, Any]:
+        with self._lock:
+            build = self._build or {}
+            return {"status": build.get("status", "IDLE"), "target_pptx": build.get("target_pptx")}
 
     def begin_build(self, initiating_sha256: str, target_pptx: Path, target_evidence: Path) -> None:
         with self._lock:
@@ -895,8 +941,16 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if status == HTTPStatus.ACCEPTED:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
+
+    def _acknowledge_build(self) -> None:
+        try:
+            self._json({"ok": True, "build": self.session.document.build_progress()}, HTTPStatus.ACCEPTED)
+        except OSError:
+            pass  # A disconnected client does not cancel an accepted export.
 
     def _document_response(
         self,
@@ -1054,7 +1108,9 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if not self._authorized(mutating=False):
             return
         if parsed.path == "/api/session":
-            self._json(self._document_response())
+            self._json({**self._document_response(), "workspace_layout": _read_workspace_layout()})
+        elif parsed.path == "/api/build":
+            self._json({"ok": True, "build": self.session.document.build_progress()})
         elif parsed.path == "/api/preview":
             self._json(
                 {
@@ -1076,6 +1132,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if not self._authorized(mutating=True):
             return
         try:
+            if parsed.path == "/api/workspace/layout":
+                _save_workspace_size(self._read_json())
+                self._json({"ok": True})
+                return
             if parsed.path == "/api/check":
                 payload = self._read_optional_json()
                 if payload is not None and not isinstance(payload, dict):
@@ -1097,7 +1157,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                         "invalid_build",
                         "Build Revision output is session-managed; browser output paths are not accepted.",
                     )
-                build = self.session.build_revision()
+                background = payload.get("background", False)
+                if not isinstance(background, bool):
+                    raise WorkbenchError("invalid_build", "background must be a boolean")
+                build = self.session.build_revision(on_started=self._acknowledge_build if background else None)
                 if not build.get("accepted", False):
                     reasons = ", ".join(str(item) for item in build.get("reasons", []))
                     self._json(
@@ -1111,7 +1174,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                         ),
                         HTTPStatus.CONFLICT,
                     )
-                else:
+                elif not background:
                     self._json(self._document_response(build=build))
                 return
             if parsed.path == "/api/build-artifact-action":
@@ -1269,12 +1332,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             self._json({"ok": False, "error": {"code": "not_found", "message": "Workbench API route not found."}}, HTTPStatus.NOT_FOUND)
         except WorkbenchError as exc:
-            if parsed.path != "/api/build-artifact-action":
+            if parsed.path not in {"/api/build-artifact-action", "/api/workspace/layout"}:
                 self.session.document.record_error(exc.code, exc.message)
             status = HTTPStatus.BAD_REQUEST
             if exc.code == "build_artifact_unavailable":
                 status = HTTPStatus.NOT_FOUND
-            elif exc.code == "build_artifact_open_failed":
+            elif exc.code in {"build_artifact_open_failed", "layout_write_failed"}:
                 status = HTTPStatus.SERVICE_UNAVAILABLE
             if exc.code == "recovery_unavailable":
                 status = HTTPStatus.NOT_FOUND
@@ -1375,7 +1438,7 @@ class WorkbenchSession:
             f"No free Workbench Build Revision target remains under {self.output_root}.",
         )
 
-    def build_revision(self) -> dict[str, Any]:
+    def build_revision(self, *, on_started: Callable[[], None] | None = None) -> dict[str, Any]:
         """Run the existing Author build for one hash-bound saved revision."""
         if not self._build_lock.acquire(blocking=False):
             return {
@@ -1407,6 +1470,8 @@ class WorkbenchSession:
             initiating_sha256 = str(readiness["saved_sha256"])
             self.document.begin_build(initiating_sha256, target_pptx, target_evidence)
             try:
+                if on_started is not None:
+                    on_started()
                 build_result = asyncio.run(
                     build_author_html(self.document.source_path, target_pptx)
                 )
@@ -1847,6 +1912,10 @@ class WorkbenchSession:
             if selection.get("status") != "mapped":
                 return selection
             kind = selection.get("kind")
+            if kind == "slide-background":
+                selection["inspector"] = {"background": inspect_page_background(computed)}
+                self._inspector_context[(preview_revision, draft_revision, draft_sha256, marker)] = {}
+                return selection
             if kind == "text":
                 inspector = inspect_text_selection(
                     self.document.text,
@@ -1922,9 +1991,25 @@ class WorkbenchSession:
             if current.get("status") != "mapped":
                 raise WorkbenchError("inspector_read_only", str(current.get("reason") or "The selected object is unmapped."))
             intent_kind = intent.get("kind") if isinstance(intent, dict) else None
+            editing_from = intent.get("editing_from") if isinstance(intent, dict) else None
+            run_source = None
+            if editing_from is not None:
+                if (type(editing_from) is not int or current.get("kind") != "text"
+                        or intent_kind not in ("rich-text", "text")
+                        or editing_from not in (preview_revision, context.get("editing_from"))):
+                    raise WorkbenchError("stale_preview", "这次文字编辑已结束，请重新选择文本。")
+                if editing_from != preview_revision:
+                    run_source = context["run_source"]
             geometry_edit = isinstance(intent_kind, str) and intent_kind in {"move", "resize", "rotate"}
             structure_edit = isinstance(intent_kind, str) and intent_kind in {"duplicate", "delete"}
-            if geometry_edit:
+            if current.get("kind") == "slide-background":
+                if intent_kind != "page-background":
+                    raise WorkbenchError("inspector_read_only", "这个操作只适用于画布上的对象。")
+                try:
+                    patch = apply_page_background(self.document.text, current, intent)
+                except ValueError as exc:
+                    raise WorkbenchError("invalid_inspector_edit", str(exc)) from exc
+            elif geometry_edit:
                 try:
                     patch = (
                         apply_move(self.document.text, current, intent, context.get("computed"))
@@ -1939,7 +2024,7 @@ class WorkbenchSession:
                 except ValueError as exc:
                     raise WorkbenchError("inspector_read_only", str(exc)) from exc
             else:
-                patch = self._inspector_field_patch(current, context, intent)
+                patch = self._inspector_field_patch(current, context, intent, run_source)
             before = self.document.text
             try:
                 self.document.set_draft(
@@ -1957,6 +2042,15 @@ class WorkbenchSession:
             self._preview_status = WorkbenchPreviewState.STALE
             self._inspector_context.clear()
             preview = self._render_preview_locked(patch["text"])
+            mapped = preview.get("source_map", {}).get(marker, {})
+            if (editing_from is not None and preview["status"] == "CURRENT"
+                    and mapped.get("source_start") == current["source_start"] and mapped.get("kind") == "text"):
+                # An emptied div can disappear from the map and its marker can move to a sibling.
+                key = (preview["revision"], self.document.draft_revision, self.document.draft_sha256, marker)
+                self._inspector_context[key] = {
+                    **context, "editing_from": editing_from,
+                    "run_source": patch["before"] if run_source is None else run_source,
+                }
             check = self.document.check()
             return {
                 "source_patch": {
@@ -1965,6 +2059,7 @@ class WorkbenchSession:
                     "after": patch["after"],
                     "diff": patch["diff"],
                     "local_override": patch["local_override"],
+                    **({"move_styles": patch["move_styles"]} if intent_kind == "move" else {}),
                     "draft_revision": self.document.draft_revision,
                     "draft_sha256": self.document.draft_sha256,
                 },
@@ -1972,7 +2067,7 @@ class WorkbenchSession:
                 "check": check,
             }
 
-    def _inspector_field_patch(self, current, context, intent):
+    def _inspector_field_patch(self, current, context, intent, run_source=None):
         kind = current.get("kind")
         if kind == "text":
             inspected = inspect_text_selection(
@@ -2031,6 +2126,7 @@ class WorkbenchSession:
                     current,
                     intent,
                     context.get("matched_styles"),
+                    run_source=run_source,
                 )
             elif kind in {"shape", "picture"}:
                 patch = apply_shape_picture_patch(
@@ -2071,6 +2167,12 @@ class WorkbenchSession:
             return
         server.shutdown()
         server.server_close()
+
+    def finish_desktop_session(self) -> None:
+        """Finish any accepted export before the desktop process exits."""
+        self.shutdown()
+        with self._build_lock:
+            self.document.shutdown()
 
     def close(self) -> None:
         self.document.shutdown()

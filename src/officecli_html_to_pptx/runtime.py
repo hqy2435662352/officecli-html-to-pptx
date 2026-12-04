@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import hashlib
 import importlib.metadata
 import os
 from pathlib import Path
@@ -68,6 +69,20 @@ UNVALIDATED_PLATFORM_NOTE = (
     "verified by the platform gate, and each needs its own Platform Acceptance "
     "Track before it can be relied on."
 )
+
+
+def _macos_desktop() -> bool:
+    return (sys.platform == "darwin" and platform.machine() == "arm64"
+            and (Path(sys.prefix).parent / ".officecli-desktop-macos-arm64").is_file())
+
+
+if _macos_desktop():
+    SUPPORTED_PLATFORMS += ("Darwin",)
+    VALIDATED_PLATFORM_SCOPE["Darwin"] = "Yemu Apple Silicon desktop pilot on macOS 15, using its bundled arm64 rendering tools"
+    UNVALIDATED_PLATFORM_NOTE = (
+        "The Darwin profile applies to the packaged Apple Silicon pilot. Other macOS versions, "
+        "Intel Macs and standalone Python installations require separate acceptance."
+    )
 
 
 def current_platform() -> str:
@@ -226,12 +241,52 @@ def officecli_pptx_screenshot_render(
     return _PPTX_SCREENSHOT_RENDER
 
 
+def desktop_chromium() -> Path | None:
+    root = Path(sys.prefix).parent
+    if _macos_desktop():
+        return root / "chromium/Chromium.app/Contents/MacOS/Chromium"
+    if (root / ".officecli-desktop-ubuntu-amd64").is_file():
+        return root / "chromium" / "chrome"
+    return None
+
+
+def required_chromium_revision() -> str:
+    if _macos_desktop():
+        return "1654420"
+    return "1654422" if desktop_chromium() else FORMAL_CHROMIUM_REVISION
+
+
+def chromium_launch_options() -> dict[str, str]:
+    executable = desktop_chromium()
+    return {"executable_path": str(executable)} if executable else {}
+
+
 def _playwright_chromium() -> tuple[str | None, str | None, str | None]:
     """Return installed Playwright version, Chromium revision, and executable."""
     try:
         version = importlib.metadata.version("playwright")
     except importlib.metadata.PackageNotFoundError:
         return None, None, None
+
+    desktop = desktop_chromium()
+    if desktop:
+        files = {desktop: "37f7970caa82da3d4ab0783a1f06f8001e5279cbb9d4c0cd8f97cbfcf7ee9df0"}
+        if _macos_desktop():
+            # On macOS the launcher and the rendering engine are separate Mach-O files.
+            framework = desktop.parents[1] / "Frameworks/Chromium Framework.framework/Chromium Framework"
+            files = {desktop: "26a16a565ca1ec5d294f30721ffecb924aef8b6922b369dff951894d0c5cef13",
+                     framework: "277155f1c9e04c44aea8a30499088ec3aac81f1604d05a0e45c16ed619de45ab"}
+        try:
+            for path, expected in files.items():
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                if digest.hexdigest() != expected:
+                    return version, None, str(desktop)
+        except OSError:
+            return version, None, str(desktop)
+        return version, required_chromium_revision(), str(desktop)
 
     try:
         from playwright.async_api import async_playwright
@@ -288,6 +343,7 @@ def diagnose_environment(
     runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
 ) -> RuntimeDiagnosis:
     """Inspect prerequisites without installing or mutating anything."""
+    revision = required_chromium_revision()
     diagnostics: list[Diagnostic] = []
     actual_platform = current_platform()
     platform_ok = actual_platform in SUPPORTED_PLATFORMS
@@ -306,7 +362,7 @@ def diagnose_environment(
         "formal_pair": {
             "officecli": f">={FORMAL_OFFICECLI_VERSION}",
             "playwright": FORMAL_PLAYWRIGHT_VERSION,
-            "chromium_revision": FORMAL_CHROMIUM_REVISION,
+            "chromium_revision": revision,
         },
         "python": {},
         "node": {},
@@ -314,6 +370,8 @@ def diagnose_environment(
         "playwright": {},
         "chromium": {},
     }
+    if desktop_chromium():
+        snapshot["formal_pair"]["profile"] = "macos-arm64-desktop-pilot" if _macos_desktop() else "ubuntu-amd64-desktop-pilot"
     if not platform_ok:
         supported = supported_platforms_text()
         diagnostics.append(
@@ -424,14 +482,14 @@ def diagnose_environment(
     playwright_version, chromium_revision, chromium_executable = _playwright_chromium()
     playwright_ok = playwright_version == FORMAL_PLAYWRIGHT_VERSION
     chromium_installed = bool(chromium_executable and Path(chromium_executable).is_file())
-    chromium_ok = chromium_installed and chromium_revision == FORMAL_CHROMIUM_REVISION
+    chromium_ok = chromium_installed and chromium_revision == revision
     snapshot["playwright"] = {
         "required_version": FORMAL_PLAYWRIGHT_VERSION,
         "discovered_version": playwright_version,
         "compatible": playwright_ok,
     }
     snapshot["chromium"] = {
-        "required_revision": FORMAL_CHROMIUM_REVISION,
+        "required_revision": revision,
         "discovered_revision": chromium_revision,
         "executable": chromium_executable,
         "installed": chromium_installed,
@@ -464,20 +522,22 @@ def diagnose_environment(
             Diagnostic(
                 "missing_chromium",
                 "error",
-                f"Playwright Chromium revision {FORMAL_CHROMIUM_REVISION} is not installed or its executable cannot be found.",
+                f"Playwright Chromium revision {revision} is not installed or its executable cannot be found.",
                 True,
-                remediation="Run uv run playwright install chromium after confirming the pinned Playwright package.",
+                remediation=("Extract the complete desktop archive again." if desktop_chromium() else
+                             "Run uv run playwright install chromium after confirming the pinned Playwright package."),
                 recheck="officecli-html-to-pptx doctor --json",
             )
         )
-    elif chromium_revision != FORMAL_CHROMIUM_REVISION:
+    elif chromium_revision != revision:
         diagnostics.append(
             Diagnostic(
                 "chromium_revision_mismatch",
                 "error",
-                f"Playwright discovered Chromium revision {chromium_revision}, not the formal revision {FORMAL_CHROMIUM_REVISION}.",
+                f"Playwright discovered Chromium revision {chromium_revision}, not the formal revision {revision}.",
                 True,
-                remediation="Install the Chromium revision owned by the pinned Playwright package, then recheck the doctor.",
+                remediation=("Extract the complete desktop archive again." if desktop_chromium() else
+                             "Install the Chromium revision owned by the pinned Playwright package, then recheck the doctor."),
                 recheck="officecli-html-to-pptx doctor --json",
             )
         )

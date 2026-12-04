@@ -28,7 +28,8 @@ async def minimal_measurements() -> list[dict]:
 
 
 @pytest.fixture
-def editor(tmp_path, request):
+def editor(tmp_path, request, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     fixture_name = getattr(request, "param", "v06_03_move.html")
     source = tmp_path / fixture_name
     source.write_bytes((FIXTURES_DIR / fixture_name).read_bytes())

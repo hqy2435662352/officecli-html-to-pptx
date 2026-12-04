@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
 from ._internal.charts import ChartSpecError, parse_chart_spec
+from ._internal.slide_layout import SHOW_SLIDE_JS
 from .contract import (
     SUPPORTED_INLINE_ELEMENTS,
     TableTopologyError,
@@ -376,6 +377,8 @@ def _kind_for(event: _StartEvent) -> str | None:
         return "chart"
     if "data-pptx-shape-geometry" in attrs:
         return "shape"
+    if "slide" in (attrs.get("class") or "").split():
+        return "slide-background"
     if event.tag in {"img", "picture", "svg"}:
         return "picture"
     if event.tag == "table":
@@ -757,12 +760,15 @@ _CANVAS_INPUT = r"""
     }
   `;
   document.head.prepend(selectionStyle);
+  const movePreviewRule = selectionStyle.sheet.cssRules[selectionStyle.sheet.insertRule(":not(*) {}")];
   const overlay = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   overlay.id = "workbench-selection-overlay";
   overlay.setAttribute("aria-hidden", "true");
   const selectionPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
   const rotationStem = document.createElementNS("http://www.w3.org/2000/svg", "line");
-  overlay.append(selectionPolygon, rotationStem);
+  const moveBorder = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  moveBorder.style.cssText = "fill:none;stroke:transparent;stroke-width:8;cursor:move;pointer-events:none";
+  overlay.append(selectionPolygon, moveBorder, rotationStem);
   document.documentElement.appendChild(overlay);
   const handleLayer = document.createElement("div");
   handleLayer.id = "workbench-handle-layer";
@@ -788,10 +794,26 @@ _CANVAS_INPUT = r"""
   document.documentElement.appendChild(handleLayer);
   let target = null, pick = 0, movable = false, resizable = false, rotatable = false;
   let textEditable = false, pictureEditable = false, textEditing = false, textComposing = false;
-  let textEditInput = null, textEditSaved = null, textEditRuns = null, textEditInitialMarkup = null;
+  let textEditInput = null, textEditSaved = null, textEditRuns = null, lastTextMarkup = null;
+  let textSubmitted = false, finishAfterComposition = null;
   let pendingTextEdit = null, pendingPictureReplace = false;
   let rotationAngle = 0, verified = false, drag = null, pendingNudge = null, restoreFocusHandle = null;
-  const mark = node => node?.closest?.("[data-workbench-marker]");
+  let pendingMovePick = null;
+  const inlineTextChildren = node => [...node.querySelectorAll("*")].every(child => {
+    const style = getComputedStyle(child);
+    return style.display.startsWith("inline") && !["absolute","fixed","sticky"].includes(style.position);
+  });
+  const mark = (node, pointer) => {
+    if (node === moveBorder) {
+      const underneath = pointer && document.elementsFromPoint(pointer.clientX, pointer.clientY)
+        .find(el => el.closest("[data-workbench-marker]"));
+      const owner = underneath && mark(underneath);
+      return owner && !owner.matches(".slide") ? owner : target;
+    }
+    const marked = node?.closest?.("[data-workbench-marker]");
+    const owner = marked?.closest("[data-workbench-rich-owner]");
+    return owner && owner !== marked && inlineTextChildren(owner) ? owner : marked;
+  };
   const marker = () => target?.getAttribute("data-workbench-marker");
   const previewScale = () => {
     const transform = getComputedStyle(document.body).transform;
@@ -840,10 +862,11 @@ _CANVAS_INPUT = r"""
     button.style.top = `${point.y}px`;
     button.style.transform = "translate(-50%, -50%)";
   };
-  const formatState = () => {
+  const formatState = (extra = {}) => {
     send("text-format-state", {editing:!!textEditInput, marker:marker(), pick,
+      modified:!!textEditInput && textEditInput.innerHTML !== lastTextMarkup,
       bold:!!textEditInput && document.queryCommandState("bold"),
-      italic:!!textEditInput && document.queryCommandState("italic")});
+      italic:!!textEditInput && document.queryCommandState("italic"), ...extra});
   };
   const formatSelection = command => {
     const selection = window.getSelection();
@@ -851,6 +874,7 @@ _CANVAS_INPUT = r"""
         !textEditInput.contains(selection.anchorNode) || !textEditInput.contains(selection.focusNode)) return;
     // Native editing commands keep the selection, typing style and browser undo stack.
     document.execCommand(command, false);
+    if (!selection.isCollapsed) submitTextEdit();
     formatState();
     draw();
   };
@@ -884,30 +908,48 @@ _CANVAS_INPUT = r"""
     }
     return content;
   };
-  const endTextEdit = commit => {
-    if (!textEditInput) return;
+  const submitTextEdit = () => {
     const input = textEditInput;
+    const markup = input.innerHTML;
+    if (markup === lastTextMarkup) return true;
     let patch;
-    if (commit && input.innerHTML !== textEditInitialMarkup) {
-      if (!textEditSaved.childElementCount && !input.querySelector(":not(br,div,p)")) {
-        const value = input.childElementCount ? input.innerText.replace(/\r\n?/g,"\n") : input.textContent;
-        if (value !== textEditSaved.textContent) patch = {value};
-      } else {
-        try { patch = {content:richChildren(input)}; }
-        catch (error) { send("gesture-invalid", {message:error.message}); return; }
-      }
+    if (!textSubmitted && !textEditSaved.childElementCount && !input.querySelector(":not(br,div,p)")) {
+      const value = input.childElementCount ? input.innerText.replace(/\r\n?/g,"\n") : input.textContent;
+      if (value !== textEditSaved.textContent) patch = {value};
+    } else {
+      try { patch = {content:richChildren(input)}; }
+      catch (error) { send("gesture-invalid", {message:error.message}); return false; }
     }
+    if (patch) {
+      send("direct-text", {marker:marker(), pick, ...patch});
+      textSubmitted = true;
+    }
+    lastTextMarkup = markup;
+    return true;
+  };
+  const endTextEdit = (commit, nextMarker = marker(), showDiff = false) => {
+    if (!textEditInput) return true;
+    if (commit && textComposing) {
+      finishAfterComposition = {nextMarker, showDiff};
+      return false;
+    }
+    if (commit && !submitTextEdit()) {
+      send("text-finish-blocked", {marker:marker(), pick});
+      return false;
+    }
+    finishAfterComposition = null;
+    const input = textEditInput;
     textEditing = textComposing = false;
     textEditInput = null;
-    input.replaceChildren(...textEditSaved.childNodes);
+    if (!textSubmitted || !commit) input.replaceChildren(...textEditSaved.childNodes);
     for (const name of ["contenteditable","role","aria-label","aria-multiline","data-workbench-text-editing","style"]) {
       if (textEditSaved.hasAttribute(name)) input.setAttribute(name,textEditSaved.getAttribute(name));
       else input.removeAttribute(name);
     }
-    textEditSaved = textEditRuns = textEditInitialMarkup = null;
-    formatState();
+    textEditSaved = textEditRuns = lastTextMarkup = null;
+    formatState({nextMarker, showDiff});
     draw();
-    if (patch) send("direct-text", {marker:marker(), pick, ...patch});
+    return true;
   };
   const beginTextEdit = point => {
     if (!target || !verified || !textEditable || textEditing) return false;
@@ -930,7 +972,8 @@ _CANVAS_INPUT = r"""
     textEditInput = input;
     textEditing = true;
     textComposing = false;
-    textEditInitialMarkup = input.innerHTML;
+    lastTextMarkup = input.innerHTML;
+    textSubmitted = false;
     input.focus({preventScroll:true});
     let range = point && document.caretRangeFromPoint?.(point.x, point.y);
     if (!range || !input.contains(range.startContainer)) {
@@ -953,7 +996,10 @@ _CANVAS_INPUT = r"""
     const shown = points.map(point => ({x:point.x+dx,y:point.y+dy}));
     const outline = expandTextOutline(shown);
     overlay.setAttribute("viewBox", `0 0 ${window.innerWidth} ${window.innerHeight}`);
-    selectionPolygon.setAttribute("points", outline.map(point => `${point.x},${point.y}`).join(" "));
+    const corners = outline.map(point => `${point.x},${point.y}`).join(" ");
+    selectionPolygon.setAttribute("points", corners);
+    moveBorder.setAttribute("d", "M" + corners + "Z");
+    moveBorder.style.pointerEvents = movable && !textEditing ? "stroke" : "none";
     selectionPolygon.style.stroke = drag?.valid === false ? "#dc2626" : "#5046ec";
     const positions = [outline[0], midpoint(outline[0],outline[1]), outline[1], midpoint(outline[1],outline[2]),
       outline[2], midpoint(outline[2],outline[3]), outline[3], midpoint(outline[3],outline[0])];
@@ -987,7 +1033,7 @@ _CANVAS_INPUT = r"""
     } else rotationStem.style.display = "none";
   };
   const cancel = () => {
-    if (textEditing) endTextEdit(false);
+    if (pendingMovePick === null) movePreviewRule.style.cssText = "";
     drag = null;
     pendingNudge = null;
     draw();
@@ -1007,11 +1053,24 @@ _CANVAS_INPUT = r"""
       uy:{x:(points[3].x-points[0].x)/(yLength||1),y:(points[3].y-points[0].y)/(yLength||1)},
       baseAngle:rotationAngle, angle:rotationAngle, center,
       pointerAngle:Math.atan2(event.clientY-center.y,event.clientX-center.x), previewPoints:points, valid:true};
+    if (action === "move") {
+      drag.position = style.position;
+      drag.left = parseFloat(style.left) || 0;
+      drag.top = parseFloat(style.top) || 0;
+      movePreviewRule.selectorText = `[data-workbench-marker="${CSS.escape(marker())}"]`;
+    }
     captureTarget.setPointerCapture(event.pointerId);
   };
   const updateGesture = () => {
     if (!drag) return;
-    if (drag.action === "move") { draw(drag.dx,drag.dy,drag.points); return; }
+    if (drag.action === "move") {
+      if (verified && movable && (movePreviewRule.style.length || Math.hypot(drag.dx, drag.dy) >= 3)) {
+        const position = drag.position === "static" ? "position: relative !important;" : "";
+        movePreviewRule.style.cssText = `${position}left: ${drag.left + drag.dx/drag.scale}px !important; top: ${drag.top + drag.dy/drag.scale}px !important;`;
+        draw();
+      }
+      return;
+    }
     if (drag.action === "resize") {
       const localX = (drag.dx*drag.ux.x+drag.dy*drag.ux.y)/drag.scale;
       const localY = (drag.dx*drag.uy.x+drag.dy*drag.uy.y)/drag.scale;
@@ -1061,6 +1120,13 @@ _CANVAS_INPUT = r"""
     const shouldApply = current.action === "move" ? movable && Math.hypot(current.dx,current.dy)>=3
       : current.action === "resize" ? resizable && current.valid && resizeChanged && Math.hypot(current.dx,current.dy)>=3
         : rotatable && Math.abs(rotateDelta)>=0.00001 && Math.hypot(current.dx,current.dy)>=3;
+    if (shouldApply && current.action === "move") {
+      // Keep the dropped position painted until the draft accepts or rejects it.
+      pendingMovePick = pick;
+      drag = null;
+      send(message.type, message);
+      return;
+    }
     cancel();
     if (!shouldApply) {
       if (current.action === "resize" && !current.valid) send("gesture-invalid", {message:"Resize needs positive width and height."});
@@ -1069,6 +1135,8 @@ _CANVAS_INPUT = r"""
     movable = resizable = rotatable = false;
     send(message.type,message);
   };
+  const reportSelection = () => send("selection", Object.assign({marker:marker(), pick,
+    slide:Number(target.closest(".slide")?.dataset.workbenchSlide)}, inspectStyles(target)));
   const choose = (node, unmapped = false) => {
     cancel();
     if (pendingTextEdit && pendingTextEdit.marker !== node?.getAttribute?.("data-workbench-marker")) pendingTextEdit = null;
@@ -1078,21 +1146,27 @@ _CANVAS_INPUT = r"""
     verified = movable = resizable = rotatable = false;
     draw();
     if (!node) { send("clear", {unmapped}); return; }
-    send("selection", Object.assign({marker: marker(), pick,
-      slide: Number(node.closest(".slide")?.dataset.workbenchSlide)}, inspectStyles(node)));
+    reportSelection();
   };
-  document.querySelectorAll("[data-workbench-marker]").forEach(node => { node.tabIndex = 0; });
+  document.querySelectorAll("[data-workbench-marker]").forEach(node => { node.tabIndex = node.matches(".slide") ? -1 : 0; });
   document.addEventListener("compositionstart", e => {
     if (e.target === textEditInput) textComposing = true;
   });
   document.addEventListener("compositionend", e => {
-    if (e.target === textEditInput) textComposing = false;
+    if (e.target !== textEditInput) return;
+    textComposing = false;
+    const finish = finishAfterComposition;
+    if (finish) setTimeout(() => {
+      if (textEditInput === e.target && finishAfterComposition === finish)
+        endTextEdit(true, finish.nextMarker, finish.showDiff);
+    }, 0);
   });
   document.addEventListener("input", e => {
     if (textEditInput?.contains(e.target)) { draw(); formatState(); }
   });
   document.addEventListener("focusout", e => {
-    if (e.target === textEditInput) endTextEdit(false);
+    if (e.target === textEditInput && !textEditInput.contains(e.relatedTarget))
+      endTextEdit(true, mark(e.relatedTarget)?.dataset.workbenchMarker || null);
   });
   document.addEventListener("selectionchange", () => { if (textEditing) formatState(); });
   document.addEventListener("paste", e => {
@@ -1109,16 +1183,12 @@ _CANVAS_INPUT = r"""
   });
   document.addEventListener("click", e => {
     if (textEditInput?.contains(e.target)) return;
-    const node = mark(e.target);
+    const node = mark(e.target, e);
     if (node && node !== target) choose(node);
   });
   document.addEventListener("dblclick", e => {
-    const marked = mark(e.target);
-    if (!marked || textEditInput?.contains(e.target)) return;
-    const owner = marked.closest("[data-workbench-rich-owner]");
-    const node = owner && [...owner.querySelectorAll("*")].every(child =>
-      getComputedStyle(child).display.startsWith("inline") && !["absolute","fixed"].includes(getComputedStyle(child).position)
-    ) ? owner : marked;
+    const node = mark(e.target, e);
+    if (!node || textEditInput?.contains(e.target)) return;
     const point = {x:e.clientX,y:e.clientY};
     e.preventDefault();
     e.stopPropagation();
@@ -1141,15 +1211,16 @@ _CANVAS_INPUT = r"""
     if (!e.isPrimary || e.button !== 0) return;
     if (textEditing) {
       if (textEditInput.contains(e.target)) return;
-      endTextEdit(false);
+      if (textComposing || !endTextEdit(true, mark(e.target)?.dataset.workbenchMarker || null)) return;
     }
     const handle = e.target.closest?.("[data-workbench-handle]")?.dataset.workbenchHandle;
-    const node = mark(e.target) || (handle ? target : null);
+    const node = mark(e.target, e) || (handle ? target : null);
     if (!node) { choose(null, !e.target.matches("html,body,.slide")); return; }
     e.preventDefault();
     if (handle) e.target.closest("[data-workbench-handle]").focus({preventScroll:true});
     else node.focus({preventScroll: true});
     if (node !== target) choose(node);
+    if (pendingMovePick !== null) return;
     const action = handle === "rotate" ? "rotate" : resizeNames.includes(handle) ? "resize" : "move";
     if (handle && (action === "resize" ? !resizable : !rotatable)) return;
     if (!handle && verified && !movable) return;
@@ -1168,14 +1239,14 @@ _CANVAS_INPUT = r"""
     updateGesture();
     finish();
   });
-  document.addEventListener("lostpointercapture", () => { if (!drag?.ended) cancel(); });
+  document.addEventListener("lostpointercapture", () => { if (drag && !drag.ended) cancel(); });
   document.addEventListener("pointercancel", cancel);
   document.addEventListener("dragstart", e => e.preventDefault());
-  window.addEventListener("blur", cancel);
+  window.addEventListener("blur", () => { cancel(); endTextEdit(true, null); });
   const nudge = step => {
-    if (!verified) { pendingNudge = step; return; }
+    if (!verified || pendingMovePick !== null) { pendingNudge = step; return; }
     if (!movable) return;
-    movable = false;
+    pendingMovePick = pick;
     send("move", {marker: marker(), pick, dx: step[0], dy: step[1]});
   };
   document.addEventListener("keydown", e => {
@@ -1185,7 +1256,12 @@ _CANVAS_INPUT = r"""
     }
     if (textEditInput?.contains(e.target)) {
       if (e.isComposing || textComposing || e.keyCode === 229) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["b", "i"].includes(e.key.toLowerCase())) {
+      const key = e.key.toLowerCase();
+      if (textSubmitted && textEditInput.innerHTML === lastTextMarkup && (e.ctrlKey || e.metaKey) &&
+          !e.altKey && ["z", "y"].includes(key)) {
+        e.preventDefault();
+        send("history", {action:key === "y" || e.shiftKey ? "redo" : "undo"});
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["b", "i"].includes(key)) {
         e.preventDefault();
         formatSelection(e.key.toLowerCase() === "b" ? "bold" : "italic");
       } else if (e.key === "Escape") {
@@ -1193,7 +1269,7 @@ _CANVAS_INPUT = r"""
         endTextEdit(false);
       } else if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        endTextEdit(true);
+        endTextEdit(true, marker(), true);
       }
       return;
     }
@@ -1224,8 +1300,26 @@ _CANVAS_INPUT = r"""
   });
   window.addEventListener("message", e => {
     if (e.source !== window.parent || e.data?.channel !== channel) return;
+    if (e.data.type === "move-applied" && e.data.fromRevision === renderRevision) {
+      const node = document.querySelector('[data-workbench-marker="' + CSS.escape(e.data.marker) + '"]');
+      if (!node) return;
+      for (const name of ["position", "left", "top"]) {
+        if (Object.hasOwn(e.data.styles, name)) node.style.setProperty(name, e.data.styles[name]);
+      }
+      renderRevision = e.data.revision;
+      pendingMovePick = null;
+      movePreviewRule.style.cssText = "";
+      draw();
+      if (target) { verified = false; reportSelection(); }
+      return;
+    }
+    if (e.data.type === "move-rejected" && e.data.fromRevision === renderRevision && e.data.pick === pendingMovePick) {
+      pendingMovePick = null;
+      cancel();
+      return;
+    }
     if (e.data.type === "format-text" && e.data.pick === pick && textEditing) {
-      if (e.data.command === "apply") endTextEdit(true);
+      if (e.data.command === "apply") endTextEdit(true, marker(), true);
       else formatSelection(e.data.command);
       return;
     }
@@ -1235,8 +1329,15 @@ _CANVAS_INPUT = r"""
       pendingPictureReplace = false;
       return;
     }
+    if (e.data.type === "finish-text-edit" && e.data.pick === pick) {
+      endTextEdit(true, null);
+      return;
+    }
     if (e.data.type === "show-slide") {
-      if (target && Number(target.closest(".slide")?.dataset.workbenchSlide) !== e.data.index + 1) choose(null);
+      if (target && Number(target.closest(".slide")?.dataset.workbenchSlide) !== e.data.index + 1) {
+        if (!endTextEdit(true, null)) return;
+        choose(null);
+      }
       activate(e.data.index);
     } else if (e.data.type === "reselect") {
       const node = document.querySelector('[data-workbench-marker="' + CSS.escape(e.data.marker) + '"]');
@@ -1297,7 +1398,8 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]], r
     return f"""<script nonce=\"{nonce}\">
 (() => {{
   const channel = "officecli-workbench-preview";
-  const send = (type, data) => window.parent.postMessage(Object.assign({{channel, type, renderRevision: {revision}}}, data || {{}}), "*");
+  let renderRevision = {revision};
+  const send = (type, data) => window.parent.postMessage(Object.assign({{channel, type, renderRevision}}, data || {{}}), "*");
   const chartProjections = {chart_projection_json};
   const inspectedProperties = new Set([
     "font-family", "font-size", "color", "font-weight", "font-style", "text-align", "font", "all",
@@ -1310,6 +1412,9 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]], r
   const inspectStyles = (target) => {{
     const styles = {{}};
     const computed = getComputedStyle(target);
+    if (target.matches(".slide")) {{
+      return {{styles: {{"background-color": computed.backgroundColor, "background-image": computed.backgroundImage}}}};
+    }}
     [
       "font-family", "font-size", "color", "font-weight", "font-style", "text-align", "display",
       "background-color", "background-image", "border-color", "border-width", "opacity", "object-fit",
@@ -1365,7 +1470,7 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]], r
         catch (_) {{ rulesComplete = false; }}
       }}
     }}
-    return {{text: target.textContent || "", styles, matched_styles: {{rules_complete: rulesComplete, sources}}}};
+    return {{text: target.textContent || "", styles, inline_text_children: inlineTextChildren(target), matched_styles: {{rules_complete: rulesComplete, sources}}}};
   }};
   const slides = Array.from(document.querySelectorAll(".slide"));
   const shapeProjectionStyle = document.createElement("style");
@@ -1471,14 +1576,12 @@ def _injected_script(nonce: str, chart_projections: dict[str, dict[str, Any]], r
   const renderChartProjections = () => document.querySelectorAll("[data-pptx-chart]").forEach(renderChartProjection);
   const initial = Math.max(0, slides.findIndex((slide) => slide.classList.contains("active")));
   let activeSlide = initial;
-  slides.forEach((slide) => {{
-    slide.dataset.workbenchOriginalDisplay = getComputedStyle(slide).display;
-  }});
+  const showSlide = {SHOW_SLIDE_JS};
   const activate = (index) => {{
     const selected = Math.max(0, Math.min(Number(index) || 0, slides.length - 1));
     activeSlide = selected;
+    showSlide(selected);
     slides.forEach((slide, i) => {{
-      slide.style.display = i === selected ? (slide.dataset.workbenchOriginalDisplay === "none" ? "block" : slide.dataset.workbenchOriginalDisplay) : "none";
       slide.dataset.workbenchSlideState = i === selected ? "current" : "hidden";
     }});
     send("slide", {{index: selected + 1, ...fit()}});
@@ -1549,8 +1652,11 @@ def build_preview(
             if sanitized != event.raw:
                 replacements.append((event.start, event.end, sanitized))
             continue
-        marker = f"wb-{marker_count}"
-        marker_count += 1
+        if kind == "slide-background":
+            marker = f"wb-slide-{event.slide}"
+        else:
+            marker = f"wb-{marker_count}"
+            marker_count += 1
         status = "unmapped" if parser.repaired else "mapped"
         reason = "parser_repaired_candidate" if parser.repaired else None
         # ``HTMLParser.getpos`` points at the most recent callback, so derive

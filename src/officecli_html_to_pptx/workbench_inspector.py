@@ -364,12 +364,14 @@ def _patch_inline_property(text: str, event: Any, name: str, value: Any, sources
     return new_text, before, after, local_override
 
 
-def _patch_rich_text(text: str, event: Any, content: Any) -> tuple[str, str, str]:
+def _patch_rich_text(text: str, event: Any, content: Any, run_source: str | None) -> tuple[str, str, str]:
     if _kind_for(event) != "text" or not event.inline_text_only or event.end_start is None:
         raise ValueError("Rich text requires a paragraph containing only inline formatting.")
     before = text[event.end:event.end_start]
-    fragment = _SourceParser(before)
-    fragment.feed(before)
+    # A live contenteditable keeps its run references until the author leaves the paragraph.
+    original = before if run_source is None else run_source
+    fragment = _SourceParser(original)
+    fragment.feed(original)
     fragment.close()
     fragment.finish()
     if fragment.repaired:
@@ -392,7 +394,7 @@ def _patch_rich_text(text: str, event: Any, content: Any) -> tuple[str, str, str
                 origin = fragment.events[ref]
                 tag = origin.tag
                 opening = origin.raw
-                closing = before[origin.end_start:origin.end_end] if tag != "br" else ""
+                closing = original[origin.end_start:origin.end_end] if tag != "br" else ""
             else:
                 tag = node.get("tag")
                 if tag not in ("b", "i", "span", "br"):
@@ -427,6 +429,8 @@ def apply_text_patch(
     selection: Mapping[str, Any],
     intent: Any,
     matched_styles: Any,
+    *,
+    run_source: str | None = None,
 ) -> dict[str, Any]:
     event, repaired = _event_for(text, selection)
     if repaired or event is None or selection.get("status") != "mapped":
@@ -435,7 +439,7 @@ def apply_text_patch(
         raise ValueError("Inspector edit must be one text or property intent.")
 
     if intent.get("kind") == "rich-text":
-        patched, before, after = _patch_rich_text(text, event, intent.get("content"))
+        patched, before, after = _patch_rich_text(text, event, intent.get("content"), run_source)
         label, local_override = "rich text", False
     elif not _simple_text_leaf(text, event):
         raise ValueError("A single simple text leaf/run is required.")

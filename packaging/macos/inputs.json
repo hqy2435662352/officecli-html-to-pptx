@@ -1,0 +1,70 @@
+{
+  "chrome-mac.zip": {
+    "sha256": "1c2445f689faaec349c378fed71c51bb45c5ab571ec8f3a1acc26fee7abffaba",
+    "url": "https://storage.googleapis.com/chromium-browser-snapshots/Mac_Arm/1654420/chrome-mac.zip"
+  },
+  "chromium-LICENSE": {
+    "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
+    "url": "https://raw.githubusercontent.com/chromium/chromium/d2c52395f138c2a3aa946da19993381f5013543d/LICENSE"
+  },
+  "chromium-notices.zip": {
+    "sha256": "bebb201d70644e6e7a65fad40454c6bb37ebea62434f18c06ca56883d1b7aaac",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.0/mac-arm64/chrome-mac-arm64.zip"
+  },
+  "node.tar.gz": {
+    "sha256": "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d",
+    "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz"
+  },
+  "officecli-LICENSE": {
+    "sha256": "7e282402a5a6db33995fe638bb3fe79013f9884d8f7d15a42e481c1e86aadda1",
+    "url": "https://raw.githubusercontent.com/iOfficeAI/OfficeCLI/v1.0.151/LICENSE"
+  },
+  "officecli-mac-arm64": {
+    "sha256": "ff6834c0b4aa8a37ed78232373ed8f3acb656e1bbac4cb61ee475681cb32bec6",
+    "url": "https://github.com/iOfficeAI/OfficeCLI/releases/download/v1.0.151/officecli-mac-arm64"
+  },
+  "python-notices.tar.zst": {
+    "sha256": "9ad8dd66508489722a79842cebe9b0997aaee812d4cad57775f7b8f7b9d461a6",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-apple-darwin-pgo%2Blto-full.tar.zst"
+  },
+  "python.tar.gz": {
+    "sha256": "0e261d16dc690890b864c7e4895dd353b2b90d53177822ad3c16c5949e1417c2",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-apple-darwin-install_only.tar.gz"
+  },
+  "wheels/cssselect2-0.10.1-py3-none-any.whl": {
+    "sha256": "25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868",
+    "url": "https://files.pythonhosted.org/packages/bd/59/6b1daa3b94de8970e2a2787ba73616c2d0675d2f948ef4cad8bef7f21bc6/cssselect2-0.10.1-py3-none-any.whl"
+  },
+  "wheels/greenlet-3.5.6-cp312-cp312-macosx_11_0_universal2.whl": {
+    "sha256": "a5876d0a60355af98d535c47f6cd6eb0f8a432396dab26845d380b92f8412422",
+    "url": "https://files.pythonhosted.org/packages/72/18/3fc6d951466ae9a2a688edcddde3b2e388da0a8244e0caf7117bbeb0eb95/greenlet-3.5.6-cp312-cp312-macosx_11_0_universal2.whl"
+  },
+  "wheels/lxml-6.2.1-cp312-cp312-macosx_10_13_universal2.whl": {
+    "sha256": "55b9e8ce2531603df4e7e82b2b9a8a9bbd76280cc690e305833e639e0824d85e",
+    "url": "https://files.pythonhosted.org/packages/0b/77/72079f7cdbce15378a5a615cb2ea6b9b6e94a6e5ad5ca6a1d9cc74693746/lxml-6.2.1-cp312-cp312-macosx_10_13_universal2.whl"
+  },
+  "wheels/pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl": {
+    "sha256": "fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52",
+    "url": "https://files.pythonhosted.org/packages/39/4b/f2ed53d83aa44ac19599ac0a54897f867fafb95f406980d1e24083f8cbe3/pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl"
+  },
+  "wheels/playwright-1.62.0-py3-none-macosx_11_0_arm64.whl": {
+    "sha256": "db755ab27db21a04186f1fe8169888e42356086e439b1059b923ef417f0b6034",
+    "url": "https://files.pythonhosted.org/packages/af/1a/0bfbe9904350961f4dbb713f04342e40d548c5fc26c8157bd13617c81492/playwright-1.62.0-py3-none-macosx_11_0_arm64.whl"
+  },
+  "wheels/pyee-13.0.1-py3-none-any.whl": {
+    "sha256": "af2f8fede4171ef667dfded53f96e2ed0d6e6bd7ee3bb46437f77e3b57689228",
+    "url": "https://files.pythonhosted.org/packages/a0/c4/b4d4827c93ef43c01f599ef31453ccc1c132b353284fc6c87d535c233129/pyee-13.0.1-py3-none-any.whl"
+  },
+  "wheels/tinycss2-1.5.1-py3-none-any.whl": {
+    "sha256": "3415ba0f5839c062696996998176c4a3751d18b7edaaeeb658c9ce21ec150661",
+    "url": "https://files.pythonhosted.org/packages/60/45/c7b5c3168458db837e8ceab06dc77824e18202679d0463f0e8f002143a97/tinycss2-1.5.1-py3-none-any.whl"
+  },
+  "wheels/typing_extensions-4.16.0-py3-none-any.whl": {
+    "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+    "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl"
+  },
+  "wheels/webencodings-0.6.1-py3-none-any.whl": {
+    "sha256": "7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b",
+    "url": "https://files.pythonhosted.org/packages/77/c6/040cbc72480d789a5f40d63fb484d3106554c4dfa2d2b70ad5022057750f/webencodings-0.6.1-py3-none-any.whl"
+  }
+}

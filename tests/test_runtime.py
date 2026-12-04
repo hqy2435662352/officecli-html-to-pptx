@@ -208,3 +208,35 @@ def test_doctor_blocks_a_platform_outside_the_supported_set(
     # The diagnostic must name every supported platform, not only the first one.
     for supported in runtime.SUPPORTED_PLATFORMS:
         assert supported in message
+
+
+def test_desktop_bundle_rejects_a_replaced_chromium(tmp_path, monkeypatch):
+    python = tmp_path / "python"
+    monkeypatch.setattr(runtime.sys, "prefix", str(python))
+    assert runtime.required_chromium_revision() == runtime.FORMAL_CHROMIUM_REVISION
+    assert runtime.chromium_launch_options() == {}
+    (tmp_path / ".officecli-desktop-ubuntu-amd64").touch()
+    browser = tmp_path / "chromium/chrome"
+    browser.parent.mkdir()
+    browser.write_bytes(b"unrecognised executable")
+    assert runtime.required_chromium_revision() == "1654422"
+    assert runtime.chromium_launch_options() == {"executable_path": str(browser)}
+    _, discovered, path = runtime._playwright_chromium()
+    assert discovered is None and path == str(browser)
+
+
+def test_macos_trial_renderer_requires_the_arm64_bundle(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime.sys, "platform", "darwin")
+    monkeypatch.setattr(runtime.sys, "prefix", str(tmp_path / "python"))
+    monkeypatch.setattr(runtime.platform, "machine", lambda: "arm64")
+    assert runtime.desktop_chromium() is None
+    (tmp_path / ".officecli-desktop-macos-arm64").touch()
+    browser = tmp_path / "chromium/Chromium.app/Contents/MacOS/Chromium"
+    browser.parent.mkdir(parents=True)
+    browser.write_bytes(b"unexpected renderer")
+    assert runtime.chromium_launch_options() == {"executable_path": str(browser)}
+    assert runtime.required_chromium_revision() == "1654420"
+    assert runtime._playwright_chromium()[1:] == (None, str(browser))
+    monkeypatch.setattr(runtime.platform, "machine", lambda: "x86_64")
+    assert runtime.desktop_chromium() is None
+    assert runtime.required_chromium_revision() == runtime.FORMAL_CHROMIUM_REVISION

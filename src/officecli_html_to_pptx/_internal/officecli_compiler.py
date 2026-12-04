@@ -44,9 +44,10 @@ from ..contract import (
     check_contract,
 )
 from ..measurement import extract_measurements
-from ..runtime import _version_tuple, officecli_runtime_snapshot
+from ..runtime import _version_tuple, chromium_launch_options, officecli_runtime_snapshot
 from ..styles import resolve_pptx_font as _resolve_pptx_font
 from .charts import ChartSpec, ChartSpecError, OfficeCLIChartAdapter, parse_chart_spec
+from .slide_background import LinearBackground, linear_background
 
 # Alias the runtime authority locally so focused compiler tests can replace the
 # narrow probe without replacing the full doctor (which also checks Chromium,
@@ -303,7 +304,7 @@ class _ObjectIR:
 class _SlideIR:
     source_index: int
     name: str
-    background: str
+    background: str | LinearBackground
     objects: list[_ObjectIR]
 
 
@@ -1379,7 +1380,7 @@ async def _rasterize_officehtml_svg_fallbacks(
 
     try:
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(headless=True)
+            browser = await playwright.chromium.launch(headless=True, **chromium_launch_options())
             try:
                 page = await browser.new_page(viewport={"width": 2048, "height": 2048})
                 for element in svg_elements:
@@ -2771,12 +2772,15 @@ def _lower_slide(
         background_value = _hex(rgb) if alpha >= 0.999 else _hex(_blend(rgb, alpha, (255, 255, 255)))
         backdrop = rgb if alpha >= 0.999 else _blend(rgb, alpha, (255, 255, 255))
     if slide_data.get("backgroundImage"):
-        raise _diagnostic(
-            "unsupported_background",
-            f"Unsupported visible background on source slide {source_slide}: background images are not part of the shape/text slice.",
-            source_slide,
-            f"slide[{source_slide}]",
-        )
+        gradient = linear_background(slide_data["backgroundImage"]) if profile == "author" else None
+        if gradient is None:
+            raise _diagnostic(
+                "unsupported_background",
+                f"Unsupported visible background on source slide {source_slide}.",
+                source_slide,
+                f"slide[{source_slide}]",
+            )
+        background_value = gradient
 
     result = _SlideIR(source_index, f"slide-{source_slide:03d}", background_value, [])
 
@@ -3264,15 +3268,28 @@ def _batch_for_slides(
     sources: list[_ObjectIR | None] = [None]
     chart_part_index = 0
     for output_index, slide in enumerate(slides, start=1):
+        background = slide.background
+        gradient = background if isinstance(background, LinearBackground) else None
         commands.append(
             {
                 "command": "add",
                 "parent": "/",
                 "type": "slide",
-                "props": {"background": slide.background, "name": slide.name},
+                "props": {"background": f"{gradient.start[1:]}-{gradient.end[1:]}" if gradient else background,
+                          "name": slide.name},
             }
         )
         sources.append(None)
+        if gradient:
+            # CSS directions use physical angles. The default OfficeCLI gradient scales its axis to the bounds.
+            angle = round((gradient.angle - 90) * 60000) % 21600000
+            commands.append({
+                "command": "raw-set", "part": f"/ppt/slides/slide{output_index}.xml",
+                "xpath": '//*[local-name()="bgPr"]/*[local-name()="gradFill"]/*[local-name()="lin"]',
+                "action": "replace",
+                "xml": f'<a:lin xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ang="{angle}" scaled="0"/>',
+            })
+            sources.append(None)
         for obj in slide.objects:
             props = (
                 obj.fallback_props

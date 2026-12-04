@@ -20,6 +20,8 @@ from urllib.parse import unquote, urlparse
 
 from PIL import Image
 
+from .runtime import chromium_launch_options
+from ._internal.slide_layout import SHOW_SLIDE_JS
 from ._internal.localized_capture import (
     LocalizedRegion,
     audit_localized_capture,
@@ -37,6 +39,7 @@ FONT_LOAD_WAIT_MS = 1_000
 EXTRACTION_JS = """
 ({ officecliMode = false } = {}) => {
     const slides = document.querySelectorAll('.slide');
+    const showSlide = """ + SHOW_SLIDE_JS + """;
     const results = [];
     let _svgCounter = 0;
     let _imageCounter = 0;
@@ -912,15 +915,7 @@ EXTRACTION_JS = """
     }
 
     slides.forEach((slide, slideIndex) => {
-        slides.forEach((s, i) => {
-            if (i === slideIndex) {
-                s.style.display = 'flex';
-                s.classList.add('active');
-            } else {
-                s.style.display = 'none';
-                s.classList.remove('active');
-            }
-        });
+        showSlide(slideIndex);
 
         const savedTransforms = clearAncestorTransforms(slide);
         slide.offsetHeight;
@@ -998,13 +993,7 @@ async def _rasterize_inline_svgs(
         if not svg_els and not image_els:
             continue
 
-        await page.evaluate(f"""
-            document.querySelectorAll('.slide').forEach((s, idx) => {{
-                s.style.display = idx === {i} ? 'flex' : 'none';
-                if (idx === {i}) s.classList.add('active');
-                else s.classList.remove('active');
-            }});
-        """)
+        await page.evaluate(SHOW_SLIDE_JS, i)
         await page.wait_for_timeout(200)
 
         for el in [*svg_els, *image_els]:
@@ -1246,16 +1235,11 @@ async def _rasterize_localized_fallbacks(
 
     async def activate_slide(index: int) -> dict | None:
         """Make one source slide measurable before reading any target bounds."""
+        await page.evaluate(SHOW_SLIDE_JS, index)
         return await page.evaluate(
             """(slideIndex) => {
-                const slides = Array.from(document.querySelectorAll('.slide'));
-                const slide = slides[slideIndex];
+                const slide = document.querySelectorAll('.slide')[slideIndex];
                 if (!slide) return null;
-                slides.forEach((item, index) => {
-                    const active = index === slideIndex;
-                    item.style.display = active ? 'flex' : 'none';
-                    item.classList.toggle('active', active);
-                });
                 // Force layout after changing display before any target query.
                 slide.offsetHeight;
                 const rect = slide.getBoundingClientRect();
@@ -1642,7 +1626,7 @@ async def extract_measurements(
     )
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=True, **chromium_launch_options())
         page = await browser.new_page(
             viewport={
                 "width": SLIDE_CANVAS_WIDTH_PX,

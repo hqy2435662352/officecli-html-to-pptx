@@ -16,6 +16,7 @@ import posixpath
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Iterable, Mapping
 from xml.etree import ElementTree
 import zipfile
@@ -31,7 +32,7 @@ from ..contract import (
 )
 from .officecli_compiler import OfficeCLICompilationError, compile_officecli
 from .charts import OfficeCLIChartAdapter
-from ..runtime import PPTX_SCREENSHOT_DEFAULT_RENDER, officecli_pptx_screenshot_render
+from ..runtime import PPTX_SCREENSHOT_DEFAULT_RENDER, desktop_chromium, officecli_pptx_screenshot_render
 
 PASS = "PASS"
 PENDING = "PENDING"
@@ -1207,13 +1208,14 @@ class _AcceptanceToolError(RuntimeError):
     pass
 
 
-def _run_officecli(*args: str | Path, json_output: bool = False) -> Any:
+def _run_officecli(*args: str | Path, json_output: bool = False, env: Mapping[str, str] | None = None) -> Any:
     command = ["officecli", *(str(arg) for arg in args)]
     if json_output:
         command.append("--json")
     try:
         result = subprocess.run(
             command,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1651,6 +1653,9 @@ def _screenshot_pptx(pptx_path: Path, output_dir: Path, slide_count: int) -> lis
         if screenshot_render != PPTX_SCREENSHOT_DEFAULT_RENDER
         else ()
     )
+    # OfficeCLI searches command names before directories; a system browser could take priority.
+    browser = desktop_chromium()
+    env = {**os.environ, "PATH": str(Path(sys.prefix).parent / "bin")} if browser else None
     for slide_number in range(1, slide_count + 1):
         path = output_dir / f"slide_{slide_number:02d}.png"
         _run_officecli(
@@ -1662,6 +1667,7 @@ def _screenshot_pptx(pptx_path: Path, output_dir: Path, slide_count: int) -> lis
             str(slide_number),
             "--out",
             path,
+            env=env,
         )
         if not path.is_file():
             # OfficeCLI exits 0 and writes nothing when it cannot find a headless
