@@ -89,9 +89,10 @@ def test_wrapped_text_stays_in_place_while_editing_and_backspacing(editor):
         assert len(current) == len(expected_rects)
         for actual, expected in zip(current, expected_rects):
             assert actual == pytest.approx(expected, abs=0.1)
-        # Focus can change antialiasing at the glyph's edge by one device pixel.
+        # Check the ink origin; hinting can change the painted glyph width after editing.
         for actual, expected in zip(first_characters(expected_rects), expected_ink):
-            assert actual == pytest.approx(expected, abs=1)
+            assert actual is not None
+            assert actual[:2] == pytest.approx(expected[:2], abs=1)
 
     target.dblclick()
     field = preview.content_frame.get_by_role("textbox", name="编辑幻灯片文本")

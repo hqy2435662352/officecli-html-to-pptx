@@ -579,7 +579,7 @@ def test_installed_author_workflow_builds_and_reads_back_the_native_deck(install
     select_canvas_object(page, frame, referenced)
     expect(page.locator("#duplicate-object")).to_be_disabled()
     expect(page.locator("#delete-object")).to_be_disabled()
-    expect(page.locator("#inspector-actions")).to_contain_text("referenced by another element")
+    expect(page.locator("#delete-object")).to_have_attribute("title", re.compile("referenced by another element"))
 
     package = frame.locator(".package-picture")
     select_canvas_object(page, frame, package)
@@ -588,7 +588,8 @@ def test_installed_author_workflow_builds_and_reads_back_the_native_deck(install
     with page.expect_file_chooser() as chooser:
         page.locator("#replace-picture").click()
     replacement = tmp_path / "v06_03_package-inspected.png"
-    image_edit = apply_canvas_edit(page, lambda: chooser.value.set_files(str(replacement)))
+    chooser.value.set_files(str(replacement))
+    image_edit = apply_canvas_edit(page, page.locator("#inspector-apply").click)
     assert "data:image/png;base64," in image_edit["document"]["text"]
     assert "data:image/png;base64," in page.locator("#source-diff").inner_text()
 
@@ -628,8 +629,8 @@ def test_installed_author_workflow_builds_and_reads_back_the_native_deck(install
     assert "data-workbench" not in saved
     assert escaped in saved
     saved_sha = hashlib.sha256(source.read_bytes()).hexdigest()
-    assert page.locator("#source-sha").inner_text() == saved_sha
-    assert page.locator("#draft-sha").inner_text() == saved_sha
+    expect(page.locator("#source-sha")).to_have_text(saved_sha)
+    expect(page.locator("#draft-sha")).to_have_text(saved_sha)
     assert page.locator("#editor").input_value() == saved
     page.locator("#check").click()
     expect(page.locator("#contract-status")).to_have_text("PASS")

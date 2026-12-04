@@ -462,6 +462,7 @@ async def test_browser_chart_family_data_edits_refresh_and_save_check(tmp_path: 
             for chart_type in types:
                 await preview.locator(f"#chart-{chart_type} .workbench-chart-projection").click(force=True)
                 await expect(page.locator("#inspector-type")).to_contain_text("图表", timeout=5000)
+                await expect(page.get_by_label("title value", exact=True)).to_have_value(f"{chart_type.title()} title")
                 category = page.get_by_label("category[1] value")
                 await expect(category).to_be_enabled(timeout=5000)
                 await category.fill(f"Updated {chart_type}")

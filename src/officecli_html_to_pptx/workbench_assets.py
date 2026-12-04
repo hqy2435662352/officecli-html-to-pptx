@@ -274,7 +274,7 @@ INDEX_HTML = r"""<!doctype html>
       #rail-toggle { width: 28px; }
     }
     @media (max-width: 680px) {
-      body { height: auto; min-height: 100vh; grid-template-rows: auto auto 40px; overflow: auto; }
+      body { height: auto; min-height: 100vh; grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto 40px; overflow: auto; }
       .topbar { gap: 4px; padding: 3px 9px; }
       .brand { border: 0; padding-right: 4px; }
       .brand h1 span, .document-icon { display: none; }
